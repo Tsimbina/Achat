@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Bot, FileUp, Mail, RefreshCw, TableProperties, Send, Check } from 'lucide-react';
 import { ProcurementState, Utilisateur } from '../domain/types';
 import { calculerSuggestionsReappro, creerDemandeAchat, formatAr } from '../domain/engine';
+import { postIaJson } from '../services/iaClient';
 
 interface Props {
   state: ProcurementState;
@@ -50,11 +51,13 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
   // IA-07 Tabulaire
   const [rawCsv, setRawCsv] = useState('SKU;Prix HT;Designation\nART-001;18500;Ramette A4\nART-002;10200;Stylo bleu');
   const [tabRows, setTabRows] = useState<{ sku: string; valeur: number; libelle: string; valide: boolean; erreur?: string }[]>([]);
+  const [tabLoading, setTabLoading] = useState(false);
 
   // IA-04 Email
   const [emailDocNum, setEmailDocNum] = useState(state.bonsCommande[0]?.numero || 'BC-2026-00001');
   const [emailFrnId, setEmailFrnId] = useState(state.fournisseurs[0]?.id || 'FRN-A');
   const [emailDraft, setEmailDraft] = useState<{ objet: string; corps: string } | null>(null);
+  const [emailLoading, setEmailLoading] = useState(false);
 
   const reappro = calculerSuggestionsReappro(state);
 
@@ -66,25 +69,23 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
     setChatInput('');
     setChatLoading(true);
     try {
-      const res = await fetch('/api/ia/assistant', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: msgText,
-          userRole: currentUser.roles.join(', '),
-          userNom: currentUser.nom,
-          departementId: currentUser.departementId,
-          stockSnapshot: Object.values(state.stock).map((s) => ({
-            sku: s.sku,
-            disponible: s.disponible,
-            reserve: s.reserve,
-          })),
-          articles: state.articles.map((a) => ({ sku: a.sku, libelle: a.libelle, unite: a.uniteBase })),
-          bonsCommande: state.bonsCommande.map((b) => ({ numero: b.numero, statut: b.statut })),
-        }),
+      const data = await postIaJson<{
+        reply: string;
+        refus?: boolean;
+        actionProposee?: ChatMsg['actionProposee'];
+      }>('/api/ia/assistant', {
+        message: msgText,
+        userRole: currentUser.roles.join(', '),
+        userNom: currentUser.nom,
+        departementId: currentUser.departementId,
+        stockSnapshot: Object.values(state.stock).map((s) => ({
+          sku: s.sku,
+          disponible: s.disponible,
+          reserve: s.reserve,
+        })),
+        articles: state.articles.map((a) => ({ sku: a.sku, libelle: a.libelle, unite: a.uniteBase })),
+        bonsCommande: state.bonsCommande.map((b) => ({ numero: b.numero, statut: b.statut })),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erreur assistant IA');
       setMessages((prev) => [
         ...prev,
         {
@@ -103,13 +104,15 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
 
   const handleConfirmDaAction = (action: NonNullable<ChatMsg['actionProposee']>) => {
     try {
+      const matchedSku =
+        state.articles.find((a) => a.sku.toUpperCase() === action.sku.trim().toUpperCase())?.sku || action.sku;
       const res = creerDemandeAchat(state, {
         type: 'DEPARTEMENT',
         departementId: currentUser.departementId || 'DEP-1',
         demandeurId: currentUser.id,
         dateSouhaitee: action.dateSouhaitee,
         justification: action.justification,
-        lignes: [{ sku: action.sku, quantiteDemandee: action.quantite }],
+        lignes: [{ sku: matchedSku, quantiteDemandee: action.quantite }],
         source: 'ASSISTANT_IA',
         operationId: `ia-da-${Date.now()}`,
       });
@@ -121,11 +124,19 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     if (file.size > state.parametres.tailleMaxFichierIaMo * 1024 * 1024) {
       onError(`Fichier trop volumineux (> ${state.parametres.tailleMaxFichierIaMo} Mo).`);
       return;
     }
+    const inferredMime =
+      file.type ||
+      (file.name.toLowerCase().endsWith('.pdf')
+        ? 'application/pdf'
+        : file.name.toLowerCase().endsWith('.png')
+          ? 'image/png'
+          : 'image/jpeg');
     const reader = new FileReader();
     reader.onload = async () => {
       const dataUrl = String(reader.result || '');
@@ -133,18 +144,17 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
       const base64Data = dataUrl.split(',')[1] || '';
       setExtLoading(true);
       try {
-        const res = await fetch('/api/ia/extract', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            docType: extDocType,
-            mimeType: file.type,
-            base64Data,
-            validSkus: state.articles.map((a) => a.sku),
-          }),
+        const data = await postIaJson<{
+          extraction: Record<string, unknown>;
+          totalHtRecalcule: number;
+          incoherenceTotal: boolean;
+          aVerifier: boolean;
+        }>('/api/ia/extract', {
+          docType: extDocType,
+          mimeType: inferredMime,
+          base64Data,
+          validSkus: state.articles.map((a) => a.sku),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error);
         setExtResult(data);
       } catch (err) {
         onError(err instanceof Error ? err.message : 'Extraction échouée — utilisez la saisie manuelle.');
@@ -395,23 +405,26 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
           />
           <button
             type="button"
+            disabled={tabLoading}
             onClick={async () => {
+              setTabLoading(true);
               try {
-                const res = await fetch('/api/ia/import-tabular', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ rawCsv, validSkus: state.articles.map((a) => a.sku) }),
+                const data = await postIaJson<{
+                  lignes?: { sku: string; valeur: number; libelle: string; valide: boolean; erreur?: string }[];
+                }>('/api/ia/import-tabular', {
+                  rawCsv,
+                  validSkus: state.articles.map((a) => a.sku),
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error);
                 setTabRows(data.lignes || []);
               } catch (err) {
                 onError(err instanceof Error ? err.message : 'Erreur analyse tabulaire.');
+              } finally {
+                setTabLoading(false);
               }
             }}
-            className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg"
+            className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg disabled:opacity-60"
           >
-            Analyser et prévisualiser (contrôle SKU serveur)
+            {tabLoading ? 'Analyse en cours...' : 'Analyser et prévisualiser (contrôle SKU serveur)'}
           </button>
 
           {tabRows.length > 0 && (
@@ -475,29 +488,27 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
             </div>
             <button
               type="button"
+              disabled={emailLoading}
               onClick={async () => {
                 const frn = state.fournisseurs.find((f) => f.id === emailFrnId);
+                setEmailLoading(true);
                 try {
-                  const res = await fetch('/api/ia/email-draft', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      documentType: 'Demande de pro-forma / Bon de commande',
-                      numero: emailDocNum,
-                      fournisseurNom: frn?.raisonSociale,
-                      lignes: state.articles.slice(0, 2).map((a) => ({ sku: a.sku, libelle: a.libelle, quantite: 10 })),
-                    }),
+                  const data = await postIaJson<{ objet: string; corps: string }>('/api/ia/email-draft', {
+                    documentType: 'Demande de pro-forma / Bon de commande',
+                    numero: emailDocNum,
+                    fournisseurNom: frn?.raisonSociale,
+                    lignes: state.articles.slice(0, 2).map((a) => ({ sku: a.sku, libelle: a.libelle, quantite: 10 })),
                   });
-                  const data = await res.json();
-                  if (!res.ok) throw new Error(data.error);
                   setEmailDraft({ objet: data.objet, corps: data.corps });
                 } catch (err) {
                   onError(err instanceof Error ? err.message : 'Erreur rédaction email.');
+                } finally {
+                  setEmailLoading(false);
                 }
               }}
-              className="px-4 py-2 text-sm font-medium bg-teal-700 text-white rounded-lg"
+              className="px-4 py-2 text-sm font-medium bg-teal-700 text-white rounded-lg disabled:opacity-60"
             >
-              Rédiger le brouillon IA
+              {emailLoading ? 'Rédaction en cours...' : 'Rédiger le brouillon IA'}
             </button>
           </div>
           {emailDraft && (

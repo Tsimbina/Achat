@@ -32,7 +32,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               ApproFlow — Gestion centralisée des achats
             </h1>
             <p className="text-sm text-slate-300 leading-relaxed">
-              Traçabilité intégrale de la demande d’achat jusqu’à la distribution interne, avec valorisation au CUMP, rapprochement à trois voies et assistant IA métier.
+              Traçabilité intégrale de la demande d’achat jusqu’à la distribution interne, avec valorisation au CUMP et rapprochement à trois voies.
             </p>
           </div>
           <div className="space-y-2 border-t border-slate-800 pt-5 text-xs text-slate-400">

@@ -1,6 +1,6 @@
 {
   "name": "ApproFlow — Gestion des Achats",
-  "description": "Application centralisée de gestion des achats de la demande d'achat à la distribution interne, avec CUMP, rapprochement à trois voies et espace IA.",
+  "description": "Application centralisée de gestion des achats de la demande d'achat à la distribution interne, avec CUMP et rapprochement à trois voies.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

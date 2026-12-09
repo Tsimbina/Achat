@@ -14,6 +14,7 @@ import {
   soumettreBonCommande,
 } from '../domain/engine';
 import { StatusLabel } from './StatusText';
+import { postIaJson } from '../services/iaClient';
 
 interface Props {
   state: ProcurementState;
@@ -92,13 +93,11 @@ export const ProformasBcView: React.FC<Props> = ({ state, currentUser, onStateCh
     if (scoresLive.length === 0) return;
     setIaLoading(true);
     try {
-      const res = await fetch('/api/ia/compare', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scores: scoresLive, proformas: pfsCompares, ponderations: pond }),
+      const data = await postIaJson<{ synthese: string }>('/api/ia/compare', {
+        scores: scoresLive,
+        proformas: pfsCompares,
+        ponderations: pond,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
       setIaSynthese(data.synthese);
       setJustifSelection(data.synthese);
     } catch (err) {

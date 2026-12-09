@@ -6,7 +6,6 @@ import {
   PackageCheck,
   Boxes,
   Receipt,
-  Bot,
   Shield,
   LogOut,
   Menu,
@@ -25,7 +24,6 @@ import { ProformasBcView } from './components/ProformasBcView';
 import { ReceptionsQuarantaineView } from './components/ReceptionsQuarantaineView';
 import { DistributionsStockView } from './components/DistributionsStockView';
 import { FacturesPaiementsView } from './components/FacturesPaiementsView';
-import { EspaceIaView } from './components/EspaceIaView';
 import { AdminAuditView } from './components/AdminAuditView';
 import {
   loadDomainRecord,
@@ -48,7 +46,6 @@ type NavTab =
   | 'receptions'
   | 'stock'
   | 'factures'
-  | 'ia'
   | 'admin';
 
 const NAV_ITEMS: { id: NavTab; label: string; Icon: React.ComponentType<{ className?: string }> }[] = [
@@ -58,7 +55,6 @@ const NAV_ITEMS: { id: NavTab; label: string; Icon: React.ComponentType<{ classN
   { id: 'receptions', label: 'Réceptions & Qualité', Icon: PackageCheck },
   { id: 'stock', label: 'Distributions & Stock', Icon: Boxes },
   { id: 'factures', label: 'Factures & Paiements', Icon: Receipt },
-  { id: 'ia', label: 'Espace IA', Icon: Bot },
   { id: 'admin', label: 'Administration & Audit', Icon: Shield },
 ];
 
@@ -460,7 +456,7 @@ export default function App() {
                 key={currentUser.id}
                 state={state}
                 currentUser={currentUser}
-                onNavigate={(tab) => setActiveTab(tab as NavTab)}
+                onNavigate={(tab) => setActiveTab((tab === 'ia' ? 'demandes' : tab) as NavTab)}
                 onMarkNotifRead={(id) => {
                   const next = structuredClone(state);
                   const n = next.notifications.find((x) => x.id === id);
@@ -512,16 +508,6 @@ export default function App() {
 
             {activeTab === 'factures' && (
               <FacturesPaiementsView
-                key={currentUser.id}
-                state={state}
-                currentUser={currentUser}
-                onStateChange={handleStateChange}
-                onError={handleError}
-              />
-            )}
-
-            {activeTab === 'ia' && (
-              <EspaceIaView
                 key={currentUser.id}
                 state={state}
                 currentUser={currentUser}

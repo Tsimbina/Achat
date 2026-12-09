@@ -3,6 +3,7 @@ import { Sparkles, ArrowRight, Bell, AlertTriangle, CheckCircle2 } from 'lucide-
 import { ProcurementState, Utilisateur } from '../domain/types';
 import { calculerIndicateurs, calculerSuggestionsReappro, formatAr, formatDateFr } from '../domain/engine';
 import { StatusLabel } from './StatusText';
+import { postIaJson } from '../services/iaClient';
 
 interface DashboardViewProps {
   state: ProcurementState;
@@ -29,13 +30,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setIaLoading(true);
     setIaError(null);
     try {
-      const res = await fetch('/api/ia/executive-summary', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ indicateurs: ind }),
+      const data = await postIaJson<{ synthese: string }>('/api/ia/executive-summary', {
+        indicateurs: ind,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erreur synthèse IA');
       setIaSummary(data.synthese);
     } catch (err) {
       setIaError(err instanceof Error ? err.message : 'Service IA indisponible.');

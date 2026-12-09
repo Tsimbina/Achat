@@ -13,6 +13,7 @@ import {
   validerPaiement,
 } from '../domain/engine';
 import { StatusLabel } from './StatusText';
+import { postIaJson } from '../services/iaClient';
 
 interface Props {
   state: ProcurementState;
@@ -49,6 +50,7 @@ export const FacturesPaiementsView: React.FC<Props> = ({
   const [facPu, setFacPu] = useState(10000);
   const [motifEcart, setMotifEcart] = useState<Record<string, string>>({});
   const [iaAnomalie, setIaAnomalie] = useState<Record<string, string>>({});
+  const [iaLoadingId, setIaLoadingId] = useState<string | null>(null);
 
   // Paiement
   const facturesPayables = state.factures.filter((f) =>
@@ -114,21 +116,18 @@ export const FacturesPaiementsView: React.FC<Props> = ({
     const fac = state.factures.find((f) => f.id === facId);
     if (!fac) return;
     const frn = state.fournisseurs.find((f) => f.id === fac.fournisseurId);
+    setIaLoadingId(facId);
     try {
-      const res = await fetch('/api/ia/anomalies', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          facture: fac,
-          historiquePrix: state.tarifsHistorique,
-          fournisseur: frn,
-        }),
+      const data = await postIaJson<{ explication: string }>('/api/ia/anomalies', {
+        facture: fac,
+        historiquePrix: state.tarifsHistorique,
+        fournisseur: frn,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
       setIaAnomalie((p) => ({ ...p, [facId]: data.explication }));
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Erreur IA anomalies.');
+    } finally {
+      setIaLoadingId(null);
     }
   };
 
@@ -342,11 +341,12 @@ export const FacturesPaiementsView: React.FC<Props> = ({
                       </p>
                       <button
                         type="button"
+                        disabled={iaLoadingId === fac.id}
                         onClick={() => handleExplainAnomaly(fac.id)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-900 hover:underline"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-900 hover:underline disabled:opacity-60"
                       >
                         <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Expliquer l’anomalie (IA-03)</span>
+                        <span>{iaLoadingId === fac.id ? 'Analyse IA-03...' : 'Expliquer l’anomalie (IA-03)'}</span>
                       </button>
                     </div>
                     {iaAnomalie[fac.id] && (

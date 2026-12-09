@@ -1,11 +1,11 @@
 import 'dotenv/config';
 import http from 'node:http';
 import path from 'node:path';
-import express, { Request, Response } from 'express';
-import { createServer as createViteServer } from 'vite';
+import express, { type Request, type Response } from 'express';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
-const PORT = 3000;
+const isProd = process.env.NODE_ENV === 'production';
+const PORT = isProd ? Number(process.env.PORT || 3000) : 3000;
 const app = express();
 
 app.set('trust proxy', 1);
@@ -38,6 +38,130 @@ function parseGeminiJson<T = Record<string, unknown>>(rawText: string | undefine
   return JSON.parse(cleaned || '{}') as T;
 }
 
+const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getErrorStatus(err: unknown): number | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const anyErr = err as { status?: number; code?: number; message?: string };
+  if (typeof anyErr.status === 'number') return anyErr.status;
+  if (typeof anyErr.code === 'number') return anyErr.code;
+  const msg = typeof anyErr.message === 'string' ? anyErr.message : '';
+  const match = msg.match(/"code"\s*:\s*(\d{3})/);
+  return match ? Number(match[1]) : undefined;
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('temporarily') ||
+    msg.includes('timeout') ||
+    msg.includes('etimedout') ||
+    msg.includes('econnreset') ||
+    msg.includes('fetch failed')
+  );
+}
+
+function formatGeminiError(err: unknown, fallback: string): { status: number; message: string } {
+  const status = getErrorStatus(err);
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const lower = rawMsg.toLowerCase();
+
+  if (status === 503 || lower.includes('unavailable') || lower.includes('high demand')) {
+    return {
+      status: 503,
+      message:
+        'Le service IA connaît un pic de charge temporaire (503). Veuillez réessayer dans quelques secondes.',
+    };
+  }
+  if (status === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return {
+      status: 429,
+      message:
+        'Le quota de requêtes IA est momentanément atteint. Veuillez patienter quelques instants avant de réessayer.',
+    };
+  }
+  if (status === 401 || status === 403 || lower.includes('permission_denied') || lower.includes('api_key_invalid')) {
+    return {
+      status: status === 401 ? 401 : 403,
+      message: 'Clé API Gemini absente ou invalide dans Settings > Secrets.',
+    };
+  }
+  if (lower.includes('gemini_api_key')) {
+    return { status: 500, message: rawMsg };
+  }
+  return { status: status && status >= 400 && status < 600 ? status : 500, message: fallback };
+}
+
+type GenerateParams = Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Gemini request timeout after ${ms}ms`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function generateWithFallback(ai: GoogleGenAI, params: GenerateParams) {
+  const attempts: { model: string; delayMs: number; stripThinking: boolean; timeoutMs: number }[] = [
+    { model: PRIMARY_GEMINI_MODEL, delayMs: 0, stripThinking: false, timeoutMs: 12000 },
+    { model: FALLBACK_GEMINI_MODEL, delayMs: 200, stripThinking: true, timeoutMs: 12000 },
+    { model: PRIMARY_GEMINI_MODEL, delayMs: 600, stripThinking: false, timeoutMs: 12000 },
+  ];
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await sleep(attempt.delayMs);
+    }
+    try {
+      const config = attempt.stripThinking && params.config
+        ? (() => {
+            const { thinkingConfig: _tc, ...rest } = params.config;
+            return rest;
+          })()
+        : params.config;
+
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: attempt.model,
+          contents: params.contents,
+          config,
+        }),
+        attempt.timeoutMs
+      );
+      return { response, model: attempt.model };
+    } catch (err) {
+      lastError = err;
+      if (!isTransientGeminiError(err)) {
+        throw err;
+      }
+    }
+  }
+  throw lastError;
+}
+
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true, service: 'approflow-api' });
 });
@@ -65,8 +189,7 @@ app.post('/api/ia/extract', async (req: Request, res: Response) => {
     }
 
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const { response, model } = await generateWithFallback(ai, {
       contents: {
         parts: [
           {
@@ -85,6 +208,7 @@ app.post('/api/ia/extract', async (req: Request, res: Response) => {
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
+          required: ['lignes'],
           properties: {
             fournisseurNom: { type: Type.STRING },
             numeroDocument: { type: Type.STRING },
@@ -133,14 +257,12 @@ app.post('/api/ia/extract', async (req: Request, res: Response) => {
       totalHtRecalcule,
       incoherenceTotal,
       aVerifier: incoherenceTotal || !parsed.numeroDocument || !parsed.fournisseurNom,
-      modele: 'gemini-4-hydrogen',
+      modele: model,
     });
   } catch (err) {
-    res.status(500).json({
-      error:
-        err instanceof Error
-          ? `${err.message} — Utilisez la saisie manuelle en secours (RG-IA-09).`
-          : 'Erreur d’extraction IA.',
+    const formatted = formatGeminiError(err, 'Erreur d’extraction IA.');
+    res.status(formatted.status).json({
+      error: `${formatted.message} — Utilisez la saisie manuelle en secours (RG-IA-09).`,
     });
   }
 });
@@ -149,17 +271,17 @@ app.post('/api/ia/compare', async (req: Request, res: Response) => {
   try {
     const { scores, proformas, ponderations } = req.body ?? {};
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Analyse ces offres pro-forma et leurs scores déterministes déjà calculés par le serveur (ne modifie aucun score). Vérifie la comparabilité (unités, TVA, validité, quantités) et rédige en français une justification professionnelle concise (3-4 phrases) pour le choix du meilleur pro-forma.\nPondérations : ${JSON.stringify(ponderations)}\nScores : ${JSON.stringify(scores)}\nPro-formas : ${JSON.stringify(proformas)}`,
+    const { response, model } = await generateWithFallback(ai, {
+      contents: `Analyse ces offres pro-forma et leurs scores déterministes déjà calculés par le serveur (ne modifie aucun score). Vérifie la comparabilité (unités, TVA, validité, quantités) et rédige en français brut (sans astérisques ni Markdown) une justification professionnelle concise (3-4 phrases) pour le choix du meilleur pro-forma.\nPondérations : ${JSON.stringify(ponderations)}\nScores : ${JSON.stringify(scores)}\nPro-formas : ${JSON.stringify(proformas)}`,
       config: {
-        systemInstruction: 'Tu es un acheteur expert parlant français. Ne recalcule ni ne modifie jamais les scores.',
+        systemInstruction: 'Tu es un acheteur expert parlant français. Ne recalcule ni ne modifie jamais les scores. N’utilise pas de formatage Markdown.',
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
-    res.json({ synthese: response.text ?? '', modele: 'gemini-4-hydrogen' });
+    res.json({ synthese: response.text ?? '', modele: model });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur IA comparaison.' });
+    const formatted = formatGeminiError(err, 'Erreur IA comparaison.');
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
@@ -167,14 +289,14 @@ app.post('/api/ia/anomalies', async (req: Request, res: Response) => {
   try {
     const { facture, historiquePrix, fournisseur } = req.body ?? {};
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Explique en français les anomalies ou points d’attention pour cette facture par rapport à l’historique de prix et au statut fournisseur, et propose les vérifications concrètes à mener par le comptable ou l’acheteur.\nFacture: ${JSON.stringify(facture)}\nHistorique: ${JSON.stringify(historiquePrix)}\nFournisseur: ${JSON.stringify(fournisseur)}`,
+    const { response, model } = await generateWithFallback(ai, {
+      contents: `Explique en français brut (sans astérisques ni Markdown) les anomalies ou points d’attention pour cette facture par rapport à l’historique de prix et au statut fournisseur, et propose les vérifications concrètes à mener par le comptable ou l’acheteur.\nFacture: ${JSON.stringify(facture)}\nHistorique: ${JSON.stringify(historiquePrix)}\nFournisseur: ${JSON.stringify(fournisseur)}`,
       config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
     });
-    res.json({ explication: response.text ?? '', modele: 'gemini-4-hydrogen' });
+    res.json({ explication: response.text ?? '', modele: model });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur IA anomalies.' });
+    const formatted = formatGeminiError(err, 'Erreur IA anomalies.');
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
@@ -182,16 +304,16 @@ app.post('/api/ia/email-draft', async (req: Request, res: Response) => {
   try {
     const { documentType, numero, fournisseurNom, lignes, dateSouhaitee } = req.body ?? {};
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Rédige un email professionnel en français pour le fournisseur "${fournisseurNom}" concernant le document [${numero}] (${documentType}). Date souhaitée: ${dateSouhaitee || 'dès que possible'}. Lignes: ${JSON.stringify(lignes)}. N'invente ni prix ni délai.`,
+    const { response, model } = await generateWithFallback(ai, {
+      contents: `Rédige un email professionnel complet en français (objet et corps détaillé avec salutation, référence du document, liste des articles et formule de politesse) pour le fournisseur "${fournisseurNom}" concernant le document [${numero}] (${documentType}). Date souhaitée: ${dateSouhaitee || 'dès que possible'}. Lignes: ${JSON.stringify(lignes)}. N'invente ni prix ni délai.`,
       config: {
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
+          required: ['objet', 'corps'],
           properties: {
-            objet: { type: Type.STRING },
-            corps: { type: Type.STRING },
+            objet: { type: Type.STRING, description: 'Objet court de l’email' },
+            corps: { type: Type.STRING, description: 'Corps complet et rédigé de l’email en français' },
           },
         },
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -201,10 +323,11 @@ app.post('/api/ia/email-draft', async (req: Request, res: Response) => {
     res.json({
       objet: parsed.objet || `[${numero}] Demande commerciale`,
       corps: parsed.corps || '',
-      modele: 'gemini-4-hydrogen',
+      modele: model,
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur IA rédaction email.' });
+    const formatted = formatGeminiError(err, 'Erreur IA rédaction email.');
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
@@ -246,8 +369,7 @@ app.post('/api/ia/assistant', async (req: Request, res: Response) => {
     }
 
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const { response, model } = await generateWithFallback(ai, {
       contents: `Utilisateur: ${userNom} (Rôle: ${userRole}, Département: ${departementId || 'Aucun'}).
 Question / Demande: "${message}"
 Articles disponibles: ${JSON.stringify(articles)}
@@ -263,6 +385,7 @@ Ne révèle jamais de prix fournisseurs si le rôle est DEMANDEUR (RG-IA-11).`,
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
+          required: ['reply', 'outil'],
           properties: {
             reply: { type: Type.STRING },
             outil: { type: Type.STRING },
@@ -299,10 +422,11 @@ Ne révèle jamais de prix fournisseurs si le rôle est DEMANDEUR (RG-IA-11).`,
       refus: false,
       reply: parsed.reply || 'Voici les informations demandées.',
       actionProposee,
-      modele: 'gemini-4-hydrogen',
+      modele: model,
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur assistant IA.' });
+    const formatted = formatGeminiError(err, 'Erreur assistant IA.');
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
@@ -310,14 +434,14 @@ app.post('/api/ia/executive-summary', async (req: Request, res: Response) => {
   try {
     const { indicateurs } = req.body ?? {};
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Rédige une synthèse exécutive concise (en français, 4 points maximum) commentant ces indicateurs achats et stocks déjà calculés par le serveur. Ne modifie aucun chiffre :\n${JSON.stringify(indicateurs)}`,
+    const { response, model } = await generateWithFallback(ai, {
+      contents: `Rédige une synthèse exécutive concise (en français brut, sans astérisques ni balises Markdown, 4 points maximum avec un tiret simple "-") commentant ces indicateurs achats et stocks déjà calculés par le serveur. Ne modifie aucun chiffre et ajoute "Ar" après les montants :\n${JSON.stringify(indicateurs)}`,
       config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
     });
-    res.json({ synthese: response.text ?? '', modele: 'gemini-4-hydrogen' });
+    res.json({ synthese: response.text ?? '', modele: model });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur synthèse IA.' });
+    const formatted = formatGeminiError(err, 'Erreur synthèse IA.');
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
@@ -329,18 +453,19 @@ app.post('/api/ia/import-tabular', async (req: Request, res: Response) => {
       return;
     }
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const { response, model } = await generateWithFallback(ai, {
       contents: `Normalise ce fichier tabulaire (tarif fournisseur ou comptage) en lignes structurées { sku, valeur, libelle }.\nContenu:\n${rawCsv.slice(0, 6000)}`,
       config: {
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
+          required: ['lignes'],
           properties: {
             lignes: {
               type: Type.ARRAY,
               items: {
                 type: Type.OBJECT,
+                required: ['sku', 'valeur', 'libelle'],
                 properties: {
                   sku: { type: Type.STRING },
                   valeur: { type: Type.NUMBER },
@@ -355,16 +480,20 @@ app.post('/api/ia/import-tabular', async (req: Request, res: Response) => {
     });
     const parsed = parseGeminiJson<{ lignes?: { sku?: string; valeur?: number; libelle?: string }[] }>(response.text);
     const skuSet = new Set<string>(validSkus || []);
-    const lignes = (Array.isArray(parsed.lignes) ? parsed.lignes : []).map((l) => ({
-      sku: l.sku || '',
-      valeur: Number(l.valeur) || 0,
-      libelle: l.libelle || '',
-      valide: Boolean(l.sku && skuSet.has(l.sku) && Number(l.valeur) > 0),
-      erreur: !l.sku || !skuSet.has(l.sku) ? 'SKU inconnu du référentiel (T-077)' : undefined,
-    }));
-    res.json({ lignes, aDesErreurs: lignes.some((l) => !l.valide) });
+    const lignes = (Array.isArray(parsed.lignes) ? parsed.lignes : []).map((l) => {
+      const normalizedSku = (l.sku || '').trim().toUpperCase();
+      return {
+        sku: normalizedSku,
+        valeur: Number(l.valeur) || 0,
+        libelle: l.libelle || '',
+        valide: Boolean(normalizedSku && skuSet.has(normalizedSku) && Number(l.valeur) > 0),
+        erreur: !normalizedSku || !skuSet.has(normalizedSku) ? 'SKU inconnu du référentiel (T-077)' : undefined,
+      };
+    });
+    res.json({ lignes, aDesErreurs: lignes.some((l) => !l.valide), modele: model });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur analyse tabulaire IA.' });
+    const formatted = formatGeminiError(err, 'Erreur analyse tabulaire IA.');
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
@@ -378,7 +507,8 @@ app.use('/api/*', (_req: Request, res: Response) => {
 async function startServer() {
   const httpServer = http.createServer(app);
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
