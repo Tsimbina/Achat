@@ -1,0 +1,166 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil utilisateur et rôles applicatifs (PII isolée par UID).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["DEMANDEUR", "CHEF_SERVICE", "ACHAT", "ADMIN", "FINANCE", "MAGASINIER", "CONTROLEUR_QUALITE", "COMPTABLE"] },
+        "departementId": { "type": "string", "maxLength": 64 },
+        "actif": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "actif", "createdAt", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Espace de gestion des achats appartenant à un utilisateur vérifié.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "exercice": { "type": "integer" },
+        "seeded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "exercice", "seeded", "createdAt", "updatedAt"]
+    },
+    "DemandeAchat": {
+      "title": "DemandeAchat",
+      "description": "Demande d'achat (DA) avec statut, montants et lignes structurées.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "numero": { "type": "string", "minLength": 5, "maxLength": 32 },
+        "type": { "type": "string", "enum": ["DEPARTEMENT", "STOCK"] },
+        "departementId": { "type": "string", "maxLength": 64 },
+        "statut": { "type": "string", "enum": ["BROUILLON", "SOUMISE", "APPROUVEE", "EN_TRAITEMENT", "CLOTUREE", "REJETEE", "ANNULEE"] },
+        "montantTotalHt": { "type": "integer" },
+        "version": { "type": "integer" },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "numero", "type", "statut", "montantTotalHt", "version", "payload", "createdAt", "updatedAt"]
+    },
+    "BonCommande": {
+      "title": "BonCommande",
+      "description": "Bon de commande (BC) généré depuis un pro-forma retenu.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "numero": { "type": "string", "minLength": 5, "maxLength": 32 },
+        "fournisseurId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "statut": { "type": "string", "enum": ["BROUILLON", "SOUMIS", "APPROUVE", "PARTIELLEMENT_RECU", "SOLDE", "REJETE", "ANNULE"] },
+        "totalHt": { "type": "integer" },
+        "version": { "type": "integer" },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "numero", "fournisseurId", "statut", "totalHt", "version", "payload", "createdAt", "updatedAt"]
+    },
+    "Facture": {
+      "title": "Facture",
+      "description": "Facture fournisseur et résultat du rapprochement à trois voies.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "numero": { "type": "string", "minLength": 5, "maxLength": 32 },
+        "cleUnicite": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "statut": { "type": "string", "enum": ["SAISIE", "EN_CONTROLE", "VALIDEE", "PARTIELLEMENT_VALIDEE", "BLOQUEE", "PARTIELLEMENT_PAYEE", "SOLDEE", "ANNULEE"] },
+        "totalTtc": { "type": "integer" },
+        "version": { "type": "integer" },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "numero", "cleUnicite", "statut", "totalTtc", "version", "payload", "createdAt", "updatedAt"]
+    },
+    "MouvementStock": {
+      "title": "MouvementStock",
+      "description": "Mouvement de stock immuable en ajout seul (RG-STK-02).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "maxLength": 64 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "quantiteSignee": { "type": "number" },
+        "operationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "type", "sku", "quantiteSignee", "operationId", "payload", "createdAt"]
+    },
+    "JournalAudit": {
+      "title": "JournalAudit",
+      "description": "Journal d'audit immuable (RG-GEN-13) non modifiable et non supprimable.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "entite": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "numero": { "type": "string", "maxLength": 64 },
+        "operationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "action", "entite", "operationId", "payload", "createdAt"]
+    },
+    "DomainRecord": {
+      "title": "DomainRecord",
+      "description": "Enregistrement métier typé (référentiels, proformas, réceptions, quarantaines, retours, distributions, paiements, avoirs, inventaires, paramètres, notifications, suggestions IA).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "recordKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "statut": { "type": "string", "maxLength": 48 },
+        "version": { "type": "integer" },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "kind", "recordKey", "version", "payload", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil privé de l'utilisateur connecté."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Espace de travail de gestion des achats."
+    },
+    "/workspaces/{workspaceId}/demandes_achat/{daId}": {
+      "schema": { "$ref": "#/entities/DemandeAchat" },
+      "description": "Demandes d'achat de l'espace."
+    },
+    "/workspaces/{workspaceId}/bons_commande/{bcId}": {
+      "schema": { "$ref": "#/entities/BonCommande" },
+      "description": "Bons de commande de l'espace."
+    },
+    "/workspaces/{workspaceId}/factures/{facId}": {
+      "schema": { "$ref": "#/entities/Facture" },
+      "description": "Factures fournisseurs de l'espace."
+    },
+    "/workspaces/{workspaceId}/mouvements_stock/{mvtId}": {
+      "schema": { "$ref": "#/entities/MouvementStock" },
+      "description": "Journal immuable des mouvements de stock."
+    },
+    "/workspaces/{workspaceId}/journal_audit/{auditId}": {
+      "schema": { "$ref": "#/entities/JournalAudit" },
+      "description": "Journal d'audit immuable (création seule)."
+    },
+    "/workspaces/{workspaceId}/domain_records/{recordId}": {
+      "schema": { "$ref": "#/entities/DomainRecord" },
+      "description": "Entités complémentaires du domaine achats."
+    }
+  }
+}

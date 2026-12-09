@@ -1,0 +1,287 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerUid(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'tsimbinamitantsoa@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function workspaceExists(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId));
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return isVerified() &&
+        workspaceExists(workspaceId) &&
+        get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'actif', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'departementId', 'actif', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['DEMANDEUR', 'CHEF_SERVICE', 'ACHAT', 'ADMIN', 'FINANCE', 'MAGASINIER', 'CONTROLEUR_QUALITE', 'COMPTABLE'] &&
+        (!('departementId' in data) || (data.departementId is string && data.departementId.size() <= 64)) &&
+        data.actif is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'exercice', 'seeded', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'name', 'exercice', 'seeded', 'createdAt', 'updatedAt']) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.exercice is int && data.exercice >= 2020 && data.exercice <= 2100 &&
+        data.seeded is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDemandeAchat(data) {
+      return data.keys().hasAll(['ownerUid', 'numero', 'type', 'statut', 'montantTotalHt', 'version', 'payload', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'numero', 'type', 'departementId', 'statut', 'montantTotalHt', 'version', 'payload', 'createdAt', 'updatedAt']) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.numero is string && data.numero.size() >= 5 && data.numero.size() <= 32 &&
+        data.type in ['DEPARTEMENT', 'STOCK'] &&
+        (!('departementId' in data) || (data.departementId is string && data.departementId.size() <= 64)) &&
+        data.statut in ['BROUILLON', 'SOUMISE', 'APPROUVEE', 'EN_TRAITEMENT', 'CLOTUREE', 'REJETEE', 'ANNULEE'] &&
+        data.montantTotalHt is int && data.montantTotalHt >= 0 &&
+        data.version is int && data.version >= 1 &&
+        data.payload is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBonCommande(data) {
+      return data.keys().hasAll(['ownerUid', 'numero', 'fournisseurId', 'statut', 'totalHt', 'version', 'payload', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'numero', 'fournisseurId', 'statut', 'totalHt', 'version', 'payload', 'createdAt', 'updatedAt']) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.numero is string && data.numero.size() >= 5 && data.numero.size() <= 32 &&
+        data.fournisseurId is string && data.fournisseurId.size() >= 1 && data.fournisseurId.size() <= 64 &&
+        data.statut in ['BROUILLON', 'SOUMIS', 'APPROUVE', 'PARTIELLEMENT_RECU', 'SOLDE', 'REJETE', 'ANNULE'] &&
+        data.totalHt is int && data.totalHt >= 0 &&
+        data.version is int && data.version >= 1 &&
+        data.payload is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFacture(data) {
+      return data.keys().hasAll(['ownerUid', 'numero', 'cleUnicite', 'statut', 'totalTtc', 'version', 'payload', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'numero', 'cleUnicite', 'statut', 'totalTtc', 'version', 'payload', 'createdAt', 'updatedAt']) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.numero is string && data.numero.size() >= 5 && data.numero.size() <= 32 &&
+        data.cleUnicite is string && data.cleUnicite.size() >= 3 && data.cleUnicite.size() <= 128 &&
+        data.statut in ['SAISIE', 'EN_CONTROLE', 'VALIDEE', 'PARTIELLEMENT_VALIDEE', 'BLOQUEE', 'PARTIELLEMENT_PAYEE', 'SOLDEE', 'ANNULEE'] &&
+        data.totalTtc is int && data.totalTtc >= 0 &&
+        data.version is int && data.version >= 1 &&
+        data.payload is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMouvementStock(data) {
+      return data.keys().hasAll(['ownerUid', 'type', 'sku', 'quantiteSignee', 'operationId', 'payload', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'type', 'sku', 'quantiteSignee', 'operationId', 'payload', 'createdAt']) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.type is string && data.type.size() >= 2 && data.type.size() <= 64 &&
+        data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64 &&
+        data.quantiteSignee is number &&
+        data.operationId is string && data.operationId.size() >= 1 && data.operationId.size() <= 128 &&
+        data.payload is map &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidJournalAudit(data) {
+      return data.keys().hasAll(['ownerUid', 'action', 'entite', 'operationId', 'payload', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'action', 'entite', 'numero', 'operationId', 'payload', 'createdAt']) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 64 &&
+        data.entite is string && data.entite.size() >= 1 && data.entite.size() <= 64 &&
+        (!('numero' in data) || (data.numero is string && data.numero.size() <= 64)) &&
+        data.operationId is string && data.operationId.size() >= 1 && data.operationId.size() <= 128 &&
+        data.payload is map &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDomainRecord(data) {
+      return data.keys().hasAll(['ownerUid', 'kind', 'recordKey', 'version', 'payload', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'kind', 'recordKey', 'statut', 'version', 'payload', 'createdAt', 'updatedAt']) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.kind is string && data.kind.size() >= 2 && data.kind.size() <= 48 &&
+        data.recordKey is string && data.recordKey.size() >= 1 && data.recordKey.size() <= 128 &&
+        (!('statut' in data) || (data.statut is string && data.statut.size() <= 48)) &&
+        data.version is int && data.version >= 1 &&
+        data.payload is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwnerUid(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isOwnerUid(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().role == 'DEMANDEUR' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidUserProfile(incoming(), userId) && (
+        isAdmin() || (
+          isOwnerUid(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'departementId', 'updatedAt'])
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && isVerified() && (
+        (resource == null && workspaceId == request.auth.uid) ||
+        (resource != null && (existing().ownerUid == request.auth.uid || isAdmin()))
+      );
+      allow list: if isVerified() && existing().ownerUid == request.auth.uid;
+      allow create: if isValidId(workspaceId) && isVerified() &&
+        isValidWorkspace(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(workspaceId) && isVerified() &&
+        isValidWorkspace(incoming()) &&
+        (existing().ownerUid == request.auth.uid || isAdmin()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'exercice', 'seeded', 'updatedAt']);
+      allow delete: if false;
+
+      match /demandes_achat/{daId} {
+        allow get: if isValidId(workspaceId) && isValidId(daId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+        allow list: if isValidId(workspaceId) && isVerified() && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(workspaceId) && isValidId(daId) && isWorkspaceOwner(workspaceId) &&
+          isValidDemandeAchat(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(daId) && isWorkspaceOwner(workspaceId) &&
+          isValidDemandeAchat(incoming()) &&
+          !(existing().statut in ['CLOTUREE', 'REJETEE', 'ANNULEE']) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().numero == existing().numero &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['statut', 'montantTotalHt', 'version', 'payload', 'updatedAt']);
+        allow delete: if isValidId(workspaceId) && isValidId(daId) && isWorkspaceOwner(workspaceId) && existing().statut == 'BROUILLON';
+      }
+
+      match /bons_commande/{bcId} {
+        allow get: if isValidId(workspaceId) && isValidId(bcId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+        allow list: if isValidId(workspaceId) && isVerified() && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(workspaceId) && isValidId(bcId) && isWorkspaceOwner(workspaceId) &&
+          isValidBonCommande(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(bcId) && isWorkspaceOwner(workspaceId) &&
+          isValidBonCommande(incoming()) &&
+          !(existing().statut in ['SOLDE', 'REJETE', 'ANNULE']) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().numero == existing().numero &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['statut', 'totalHt', 'version', 'payload', 'updatedAt']);
+        allow delete: if isValidId(workspaceId) && isValidId(bcId) && isWorkspaceOwner(workspaceId) && existing().statut == 'BROUILLON';
+      }
+
+      match /factures/{facId} {
+        allow get: if isValidId(workspaceId) && isValidId(facId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+        allow list: if isValidId(workspaceId) && isVerified() && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(workspaceId) && isValidId(facId) && isWorkspaceOwner(workspaceId) &&
+          isValidFacture(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(facId) && isWorkspaceOwner(workspaceId) &&
+          isValidFacture(incoming()) &&
+          !(existing().statut in ['SOLDEE', 'ANNULEE']) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().numero == existing().numero &&
+          incoming().cleUnicite == existing().cleUnicite &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['statut', 'totalTtc', 'version', 'payload', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /mouvements_stock/{mvtId} {
+        allow get: if isValidId(workspaceId) && isValidId(mvtId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+        allow list: if isValidId(workspaceId) && isVerified() && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(workspaceId) && isValidId(mvtId) && isWorkspaceOwner(workspaceId) &&
+          isValidMouvementStock(incoming()) &&
+          incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /journal_audit/{auditId} {
+        allow get: if isValidId(workspaceId) && isValidId(auditId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+        allow list: if isValidId(workspaceId) && isVerified() && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(workspaceId) && isValidId(auditId) && isWorkspaceOwner(workspaceId) &&
+          isValidJournalAudit(incoming()) &&
+          incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /domain_records/{recordId} {
+        allow get: if isValidId(workspaceId) && isValidId(recordId) && (isWorkspaceOwner(workspaceId) || isAdmin());
+        allow list: if isValidId(workspaceId) && isVerified() && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(workspaceId) && isValidId(recordId) && isWorkspaceOwner(workspaceId) &&
+          isValidDomainRecord(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(recordId) && isWorkspaceOwner(workspaceId) &&
+          isValidDomainRecord(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().kind == existing().kind &&
+          incoming().recordKey == existing().recordKey &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['statut', 'version', 'payload', 'updatedAt']);
+        allow delete: if isValidId(workspaceId) && isValidId(recordId) && isWorkspaceOwner(workspaceId);
+      }
+    }
+  }
+}
