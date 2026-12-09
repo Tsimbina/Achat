@@ -1,14 +1,25 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bot, FileUp, Mail, RefreshCw, TableProperties, Send, Check } from 'lucide-react';
 import { ProcurementState, Utilisateur } from '../domain/types';
 import { calculerSuggestionsReappro, creerDemandeAchat, formatAr } from '../domain/engine';
+import { isValidEmailAddress } from '../domain/gmailFormat';
 import { postIaJson } from '../services/iaClient';
+import {
+  getCachedGmailAccessToken,
+  signInWithGoogleForGmail,
+  subscribeGmailTokenChange,
+} from '../services/firebaseClient';
+import { sendGmailMessage } from '../services/gmailClient';
+import { GoogleSignInButton } from './GoogleSignInButton';
+import { EmailConfirmModal } from './EmailConfirmModal';
 
 interface Props {
   state: ProcurementState;
   currentUser: Utilisateur;
   onStateChange: (next: ProcurementState, toast?: string) => void;
   onError: (msg: string) => void;
+  onToast?: (msg: string) => void;
+  onOpenMailbox?: () => void;
 }
 
 interface ChatMsg {
@@ -24,7 +35,14 @@ interface ChatMsg {
   } | null;
 }
 
-export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChange, onError }) => {
+export const EspaceIaView: React.FC<Props> = ({
+  state,
+  currentUser,
+  onStateChange,
+  onError,
+  onToast,
+  onOpenMailbox,
+}) => {
   const [subTab, setSubTab] = useState<'assistant' | 'extraction' | 'reappro' | 'tabulaire' | 'email'>('assistant');
 
   // IA-05 Assistant
@@ -56,8 +74,17 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
   // IA-04 Email
   const [emailDocNum, setEmailDocNum] = useState(state.bonsCommande[0]?.numero || 'BC-2026-00001');
   const [emailFrnId, setEmailFrnId] = useState(state.fournisseurs[0]?.id || 'FRN-A');
+  const [emailTo, setEmailTo] = useState(state.fournisseurs[0]?.email || '');
   const [emailDraft, setEmailDraft] = useState<{ objet: string; corps: string } | null>(null);
   const [emailLoading, setEmailLoading] = useState(false);
+  const [gmailToken, setGmailToken] = useState<string | null>(() => getCachedGmailAccessToken());
+  const [connectingGmail, setConnectingGmail] = useState(false);
+  const [confirmEmailOpen, setConfirmEmailOpen] = useState(false);
+  const [sendingGmail, setSendingGmail] = useState(false);
+
+  useEffect(() => {
+    return subscribeGmailTokenChange((token) => setGmailToken(token));
+  }, []);
 
   const reappro = calculerSuggestionsReappro(state);
 
@@ -456,12 +483,24 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
 
       {subTab === 'email' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <div className="flex items-center gap-2">
-            <Mail className="w-5 h-5 text-teal-700" aria-hidden="true" />
-            <h2 className="text-base font-semibold text-slate-900">
-              Assistant email fournisseur (IA-04 · Validation humaine requise)
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Mail className="w-5 h-5 text-teal-700" aria-hidden="true" />
+              <h2 className="text-base font-semibold text-slate-900">
+                Assistant email fournisseur (IA-04 · Validation humaine requise)
+              </h2>
+            </div>
+            {onOpenMailbox && (
+              <button
+                type="button"
+                onClick={onOpenMailbox}
+                className="text-xs font-medium text-teal-700 hover:underline"
+              >
+                Ouvrir la boîte Gmail (Réception &amp; Envois)
+              </button>
+            )}
           </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Référence document</label>
@@ -476,7 +515,12 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
               <label className="block text-xs font-medium text-slate-700 mb-1">Fournisseur</label>
               <select
                 value={emailFrnId}
-                onChange={(e) => setEmailFrnId(e.target.value)}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setEmailFrnId(id);
+                  const frn = state.fournisseurs.find((f) => f.id === id);
+                  if (frn?.email) setEmailTo(frn.email);
+                }}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
                 {state.fournisseurs.map((f) => (
@@ -499,6 +543,7 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
                     fournisseurNom: frn?.raisonSociale,
                     lignes: state.articles.slice(0, 2).map((a) => ({ sku: a.sku, libelle: a.libelle, quantite: 10 })),
                   });
+                  if (frn?.email && !emailTo.trim()) setEmailTo(frn.email);
                   setEmailDraft({ objet: data.objet, corps: data.corps });
                 } catch (err) {
                   onError(err instanceof Error ? err.message : 'Erreur rédaction email.');
@@ -511,22 +556,114 @@ export const EspaceIaView: React.FC<Props> = ({ state, currentUser, onStateChang
               {emailLoading ? 'Rédaction en cours...' : 'Rédiger le brouillon IA'}
             </button>
           </div>
+
           {emailDraft && (
             <div className="border border-slate-200 rounded-lg p-4 space-y-3 bg-slate-50">
-              <p className="text-xs font-semibold text-slate-900">Objet : {emailDraft.objet}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="ia-email-to" className="block text-xs font-medium text-slate-700 mb-1">
+                    Destinataire (À)
+                  </label>
+                  <input
+                    id="ia-email-to"
+                    type="email"
+                    value={emailTo}
+                    onChange={(e) => setEmailTo(e.target.value)}
+                    placeholder="ex. ventes@fournisseur.mg"
+                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ia-email-subject" className="block text-xs font-medium text-slate-700 mb-1">
+                    Objet
+                  </label>
+                  <input
+                    id="ia-email-subject"
+                    type="text"
+                    value={emailDraft.objet}
+                    onChange={(e) => setEmailDraft({ ...emailDraft, objet: e.target.value })}
+                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
               <textarea
                 rows={5}
                 value={emailDraft.corps}
                 onChange={(e) => setEmailDraft({ ...emailDraft, corps: e.target.value })}
                 className="w-full p-2.5 text-xs bg-white border border-slate-300 rounded-lg"
               />
-              <p className="text-xs text-slate-500">
-                Conformément à RG-GML-02, aucun envoi automatique n’est effectué sans clic explicite.
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-slate-500">
+                  Conformément à RG-GML-02, aucun envoi automatique n’est effectué sans confirmation explicite.
+                </p>
+                {!gmailToken ? (
+                  <GoogleSignInButton
+                    loading={connectingGmail}
+                    label="Connecter Google pour envoyer"
+                    onClick={async () => {
+                      setConnectingGmail(true);
+                      try {
+                        await signInWithGoogleForGmail();
+                        onToast?.('Gmail connecté. Vous pouvez maintenant envoyer le message.');
+                      } catch (err) {
+                        onError(err instanceof Error ? err.message : 'Échec de connexion Google.');
+                      } finally {
+                        setConnectingGmail(false);
+                      }
+                    }}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isValidEmailAddress(emailTo)) {
+                        onError('Veuillez saisir une adresse e-mail de destinataire valide.');
+                        return;
+                      }
+                      if (!emailDraft.objet.trim() || !emailDraft.corps.trim()) {
+                        onError('L’objet et le message sont obligatoires.');
+                        return;
+                      }
+                      setConfirmEmailOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-teal-700 hover:bg-teal-800 text-white rounded-lg"
+                  >
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Envoyer via Gmail</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>
       )}
+
+      <EmailConfirmModal
+        open={confirmEmailOpen}
+        to={emailTo}
+        subject={emailDraft?.objet || ''}
+        body={emailDraft?.corps || ''}
+        sending={sendingGmail}
+        onCancel={() => setConfirmEmailOpen(false)}
+        onConfirm={async () => {
+          if (!emailDraft) return;
+          setSendingGmail(true);
+          try {
+            await sendGmailMessage({
+              to: emailTo.trim(),
+              subject: emailDraft.objet.trim(),
+              body: emailDraft.corps.trim(),
+            });
+            setConfirmEmailOpen(false);
+            onToast?.(`E-mail envoyé à ${emailTo.trim()} via Gmail.`);
+          } catch (err) {
+            setConfirmEmailOpen(false);
+            onError(err instanceof Error ? err.message : 'Échec de l’envoi via Gmail.');
+          } finally {
+            setSendingGmail(false);
+          }
+        }}
+      />
     </div>
   );
 };

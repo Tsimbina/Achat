@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ShieldCheck, ArrowRight, UserCheck } from 'lucide-react';
+import { ArrowRight, UserCheck } from 'lucide-react';
 import { ROLE_LABELS, Utilisateur } from '../domain/types';
+import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface LoginScreenProps {
   utilisateurs: Utilisateur[];
@@ -44,24 +45,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         {/* Colonne d'accès */}
         <div className="lg:col-span-7 p-8 space-y-8">
           <div className="space-y-3">
-            <h2 className="text-lg font-semibold text-slate-900">Connexion Google (Workspace Cloud)</h2>
+            <h2 className="text-lg font-semibold text-slate-900">Connexion Google (Workspace &amp; Gmail)</h2>
             <p className="text-sm text-slate-600">
-              Authentifiez-vous avec votre compte Google vérifié pour synchroniser votre espace de travail dans Cloud Firestore.
+              Authentifiez-vous avec votre compte Google pour synchroniser Cloud Firestore et activer l’envoi et la réception d’e-mails Gmail.
             </p>
             {authError && (
               <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
                 {authError}
               </div>
             )}
-            <button
-              type="button"
+            <GoogleSignInButton
               onClick={onGoogleLogin}
-              disabled={authLoading}
-              className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
-            >
-              <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{authLoading ? 'Connexion en cours...' : 'Se connecter avec Google'}</span>
-            </button>
+              loading={authLoading}
+              className="w-full"
+            />
           </div>
 
           <div className="border-t border-slate-200 pt-6 space-y-4">

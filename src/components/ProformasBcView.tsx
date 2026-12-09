@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Sparkles, Printer, Send, Check, X } from 'lucide-react';
+import { Sparkles, Printer, Send, Check, X, Mail } from 'lucide-react';
 import { ProcurementState, Utilisateur } from '../domain/types';
 import {
   annulerReliquatOuBc,
@@ -15,15 +15,23 @@ import {
 } from '../domain/engine';
 import { StatusLabel } from './StatusText';
 import { postIaJson } from '../services/iaClient';
+import type { EmailComposePrefill } from './EmailsGmailView';
 
 interface Props {
   state: ProcurementState;
   currentUser: Utilisateur;
   onStateChange: (next: ProcurementState, toast?: string) => void;
   onError: (msg: string) => void;
+  onComposeEmail?: (prefill: EmailComposePrefill) => void;
 }
 
-export const ProformasBcView: React.FC<Props> = ({ state, currentUser, onStateChange, onError }) => {
+export const ProformasBcView: React.FC<Props> = ({
+  state,
+  currentUser,
+  onStateChange,
+  onError,
+  onComposeEmail,
+}) => {
   const [subTab, setSubTab] = useState<'proformas' | 'bc'>('proformas');
   const [showNewPf, setShowNewPf] = useState(false);
 
@@ -581,6 +589,26 @@ export const ProformasBcView: React.FC<Props> = ({ state, currentUser, onStateCh
 
                   {['APPROUVE', 'PARTIELLEMENT_RECU'].includes(bc.statut) && (
                     <>
+                      {onComposeEmail && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const lignesTxt = bc.lignes
+                              .map((l) => `- ${l.sku} : ${l.quantiteCommandee} unités (${formatAr(l.prixUnitaireHt)} HT/u)`)
+                              .join('\n');
+                            onComposeEmail({
+                              to: frn?.email || '',
+                              subject: `Bon de commande ${bc.numero} — ${frn?.raisonSociale || 'Fournisseur'}`,
+                              body: `Bonjour ${frn?.raisonSociale || ''},\n\nVeuillez trouver ci-dessous le récapitulatif de notre bon de commande ${bc.numero} d’un montant total de ${formatAr(bc.totalTtc)} TTC (délai convenu : ${bc.delaiLivraisonJours} jours) :\n\n${lignesTxt}\n\nMerci de bien vouloir nous confirmer la prise en charge et la date de livraison.\n\nCordialement,\nService Achats — ApproFlow`,
+                              bcId: bc.id,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-teal-700 hover:bg-teal-800 text-white rounded-lg"
+                        >
+                          <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Envoyer par Gmail</span>
+                        </button>
+                      )}
                       {!bc.envoyeLe && (
                         <button
                           type="button"

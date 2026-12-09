@@ -18,10 +18,49 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+export const GMAIL_SCOPES = [
+  'https://www.googleapis.com/auth/gmail.send',
+  'https://www.googleapis.com/auth/gmail.readonly',
+] as const;
+
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const firestoreDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+export const db = firestoreDatabaseId
+  ? getFirestore(app, firestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
+for (const scope of GMAIL_SCOPES) {
+  googleProvider.addScope(scope);
+}
+
+let cachedGmailAccessToken: string | null = null;
+let isSigningIn = false;
+const tokenListeners = new Set<(token: string | null) => void>();
+
+function notifyTokenChange() {
+  for (const listener of tokenListeners) {
+    listener(cachedGmailAccessToken);
+  }
+}
+
+export function getCachedGmailAccessToken(): string | null {
+  return cachedGmailAccessToken;
+}
+
+export function clearCachedGmailAccessToken(): void {
+  if (cachedGmailAccessToken !== null) {
+    cachedGmailAccessToken = null;
+    notifyTokenChange();
+  }
+}
+
+export function subscribeGmailTokenChange(listener: (token: string | null) => void): () => void {
+  tokenListeners.add(listener);
+  return () => {
+    tokenListeners.delete(listener);
+  };
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -88,13 +127,46 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
+export async function signInWithGoogleForGmail(): Promise<{ user: User; accessToken: string }> {
+  isSigningIn = true;
+  try {
+    const res = await signInWithPopup(auth, googleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(res);
+    if (!credential?.accessToken) {
+      throw new Error('Autorisation Gmail non obtenue lors de la connexion Google.');
+    }
+    cachedGmailAccessToken = credential.accessToken;
+    notifyTokenChange();
+    return { user: res.user, accessToken: cachedGmailAccessToken };
+  } finally {
+    isSigningIn = false;
+  }
+}
+
 export async function signInWithGooglePopup(): Promise<User> {
-  const res = await signInWithPopup(auth, googleProvider);
-  return res.user;
+  isSigningIn = true;
+  try {
+    const res = await signInWithPopup(auth, googleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(res);
+    cachedGmailAccessToken = credential?.accessToken ?? null;
+    notifyTokenChange();
+    return res.user;
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export function initGmailAuthWatcher(): () => void {
+  return onAuthStateChanged(auth, (user) => {
+    if (!user && !isSigningIn) {
+      clearCachedGmailAccessToken();
+    }
+  });
 }
 
 export async function signOutFirebase(): Promise<void> {
   await signOut(auth);
+  clearCachedGmailAccessToken();
 }
 
 export { onAuthStateChanged, type User };

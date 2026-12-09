@@ -7,6 +7,8 @@ import {
   Boxes,
   Receipt,
   Shield,
+  Mail,
+  Sparkles,
   LogOut,
   Menu,
   X,
@@ -25,7 +27,10 @@ import { ReceptionsQuarantaineView } from './components/ReceptionsQuarantaineVie
 import { DistributionsStockView } from './components/DistributionsStockView';
 import { FacturesPaiementsView } from './components/FacturesPaiementsView';
 import { AdminAuditView } from './components/AdminAuditView';
+import { EmailsGmailView, type EmailComposePrefill } from './components/EmailsGmailView';
+import { EspaceIaView } from './components/EspaceIaView';
 import {
+  initGmailAuthWatcher,
   loadDomainRecord,
   onAuthStateChanged,
   persistDomainRecord,
@@ -46,6 +51,8 @@ type NavTab =
   | 'receptions'
   | 'stock'
   | 'factures'
+  | 'emails'
+  | 'ia'
   | 'admin';
 
 const NAV_ITEMS: { id: NavTab; label: string; Icon: React.ComponentType<{ className?: string }> }[] = [
@@ -55,6 +62,8 @@ const NAV_ITEMS: { id: NavTab; label: string; Icon: React.ComponentType<{ classN
   { id: 'receptions', label: 'Réceptions & Qualité', Icon: PackageCheck },
   { id: 'stock', label: 'Distributions & Stock', Icon: Boxes },
   { id: 'factures', label: 'Factures & Paiements', Icon: Receipt },
+  { id: 'emails', label: 'Emails & Gmail', Icon: Mail },
+  { id: 'ia', label: 'Espace IA', Icon: Sparkles },
   { id: 'admin', label: 'Administration & Audit', Icon: Shield },
 ];
 
@@ -103,6 +112,7 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [emailPrefill, setEmailPrefill] = useState<EmailComposePrefill | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [authLoading, setAuthLoading] = useState(false);
@@ -112,6 +122,7 @@ export default function App() {
 
   // Suivi Firebase Auth et synchronisation Cloud Firestore
   useEffect(() => {
+    const unsubGmail = initGmailAuthWatcher();
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
@@ -135,7 +146,10 @@ export default function App() {
         }
       }
     });
-    return () => unsub();
+    return () => {
+      unsubGmail();
+      unsub();
+    };
   }, []);
 
   const currentUser: Utilisateur | null = activeUserId
@@ -456,7 +470,7 @@ export default function App() {
                 key={currentUser.id}
                 state={state}
                 currentUser={currentUser}
-                onNavigate={(tab) => setActiveTab((tab === 'ia' ? 'demandes' : tab) as NavTab)}
+                onNavigate={(tab) => setActiveTab(tab as NavTab)}
                 onMarkNotifRead={(id) => {
                   const next = structuredClone(state);
                   const n = next.notifications.find((x) => x.id === id);
@@ -483,6 +497,10 @@ export default function App() {
                 currentUser={currentUser}
                 onStateChange={handleStateChange}
                 onError={handleError}
+                onComposeEmail={(prefill) => {
+                  setEmailPrefill(prefill);
+                  setActiveTab('emails');
+                }}
               />
             )}
 
@@ -513,6 +531,31 @@ export default function App() {
                 currentUser={currentUser}
                 onStateChange={handleStateChange}
                 onError={handleError}
+              />
+            )}
+
+            {activeTab === 'emails' && (
+              <EmailsGmailView
+                key={currentUser.id}
+                state={state}
+                currentUser={currentUser}
+                prefill={emailPrefill}
+                onClearPrefill={() => setEmailPrefill(null)}
+                onStateChange={handleStateChange}
+                onToast={showToast}
+                onError={handleError}
+              />
+            )}
+
+            {activeTab === 'ia' && (
+              <EspaceIaView
+                key={currentUser.id}
+                state={state}
+                currentUser={currentUser}
+                onStateChange={handleStateChange}
+                onError={handleError}
+                onToast={showToast}
+                onOpenMailbox={() => setActiveTab('emails')}
               />
             )}
 
