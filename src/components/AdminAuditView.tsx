@@ -10,6 +10,7 @@ import {
   hasAnyRole,
   mettreAJourParametres,
 } from '../domain/engine';
+import { canAccessNavTab } from '../domain/permissions';
 import { StatusLabel } from './StatusText';
 
 interface Props {
@@ -250,6 +251,14 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
       (entry.motif || '').toLowerCase().includes(q)
     );
   });
+
+  if (!canAccessNavTab(state, currentUser, 'admin')) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
+        Accès restreint : l’administration, les référentiels et le journal d’audit sont réservés aux rôles Administration, Finance et Achats.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

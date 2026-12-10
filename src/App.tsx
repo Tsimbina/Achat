@@ -18,6 +18,13 @@ import {
 } from 'lucide-react';
 import { ProcurementState, ROLE_LABELS, Utilisateur } from './domain/types';
 import { createSeedState } from './domain/seed';
+import {
+  canAccessNavTab,
+  getAllowedNavTabs,
+  getWorkspaceTitleForUser,
+  resolveActiveTabForUser,
+  type NavTab,
+} from './domain/permissions';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/LoginScreen';
 import { DashboardView } from './components/DashboardView';
@@ -43,17 +50,6 @@ import {
 } from './services/firebaseClient';
 
 const RECETTE_STORAGE_KEY = 'approflow_recette_state_v1';
-
-type NavTab =
-  | 'dashboard'
-  | 'demandes'
-  | 'proformas'
-  | 'receptions'
-  | 'stock'
-  | 'factures'
-  | 'emails'
-  | 'ia'
-  | 'admin';
 
 const NAV_ITEMS: { id: NavTab; label: string; Icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Tableau de bord', Icon: LayoutDashboard },
@@ -244,8 +240,26 @@ export default function App() {
     );
   }
 
-  const activeItem = NAV_ITEMS.find((i) => i.id === activeTab) || NAV_ITEMS[0];
+  const allowedTabs = getAllowedNavTabs(state, currentUser);
+  const visibleNavItems = NAV_ITEMS.filter((item) => allowedTabs.includes(item.id));
+  const effectiveTab = resolveActiveTabForUser(state, currentUser, activeTab);
+  const workspaceTitle = getWorkspaceTitleForUser(state, currentUser);
+  const activeItem = visibleNavItems.find((i) => i.id === effectiveTab) || visibleNavItems[0] || NAV_ITEMS[0];
   const unreadCount = state.notifications.filter((n) => !n.lu).length;
+
+  const switchActiveUser = (nextUserId: string) => {
+    setActiveUserId(nextUserId);
+    const nextUser = state.utilisateurs.find((u) => u.id === nextUserId);
+    if (nextUser) {
+      const nextTab = resolveActiveTabForUser(state, nextUser, activeTab);
+      if (nextTab !== activeTab) {
+        setActiveTab(nextTab);
+      }
+      showToast(`Basculé sur ${getWorkspaceTitleForUser(state, nextUser)}.`);
+    } else {
+      showToast('Compte actif basculé.');
+    }
+  };
 
   return (
     <ErrorBoundary>
@@ -254,12 +268,12 @@ export default function App() {
         <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-slate-900 text-slate-100 border-r border-slate-800">
           <div className="px-5 py-5 border-b border-slate-800">
             <p className="text-base font-bold tracking-tight text-white">ApproFlow</p>
-            <p className="text-xs text-slate-400 mt-0.5">Gestion des Achats · Ar</p>
+            <p className="text-xs text-teal-300 mt-0.5 truncate">{workspaceTitle}</p>
           </div>
 
           <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Navigation principale">
-            {NAV_ITEMS.map((item) => {
-              const isActive = activeTab === item.id;
+            {visibleNavItems.map((item) => {
+              const isActive = effectiveTab === item.id;
               return (
                 <button
                   key={item.id}
@@ -317,8 +331,8 @@ export default function App() {
                 </button>
               </div>
               <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-                {NAV_ITEMS.map((item) => {
-                  const isActive = activeTab === item.id;
+                {visibleNavItems.map((item) => {
+                  const isActive = effectiveTab === item.id;
                   return (
                     <button
                       key={item.id}
@@ -342,9 +356,8 @@ export default function App() {
                   aria-label="Compte actif mobile"
                   value={currentUser.id}
                   onChange={(e) => {
-                    setActiveUserId(e.target.value);
+                    switchActiveUser(e.target.value);
                     setMobileMenuOpen(false);
-                    showToast('Compte actif basculé.');
                   }}
                   className="w-full px-2.5 py-2 text-xs bg-slate-800 text-white border border-slate-700 rounded-lg"
                 >
@@ -383,7 +396,10 @@ export default function App() {
                 <Menu className="w-5 h-5" />
               </button>
               <div className="text-sm font-medium text-slate-800 truncate">
-                ApproFlow <span className="text-slate-400 mx-1">/</span> {activeItem.label}
+                <span className="hidden md:inline text-teal-800">{workspaceTitle}</span>
+                <span className="hidden md:inline text-slate-400 mx-1">/</span>
+                <span className="md:hidden">ApproFlow <span className="text-slate-400 mx-1">/</span></span>
+                {activeItem.label}
               </div>
             </div>
 
@@ -395,10 +411,7 @@ export default function App() {
                 <select
                   id="role-switcher"
                   value={currentUser.id}
-                  onChange={(e) => {
-                    setActiveUserId(e.target.value);
-                    showToast('Compte actif basculé.');
-                  }}
+                  onChange={(e) => switchActiveUser(e.target.value)}
                   className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg max-w-[230px]"
                 >
                   {state.utilisateurs.map((u) => (
@@ -465,12 +478,17 @@ export default function App() {
               </div>
             )}
 
-            {activeTab === 'dashboard' && (
+            {effectiveTab === 'dashboard' && (
               <DashboardView
                 key={currentUser.id}
                 state={state}
                 currentUser={currentUser}
-                onNavigate={(tab) => setActiveTab(tab as NavTab)}
+                onNavigate={(tab) => {
+                  const target = tab as NavTab;
+                  if (canAccessNavTab(state, currentUser, target)) {
+                    setActiveTab(target);
+                  }
+                }}
                 onMarkNotifRead={(id) => {
                   const next = structuredClone(state);
                   const n = next.notifications.find((x) => x.id === id);
@@ -480,7 +498,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'demandes' && (
+            {effectiveTab === 'demandes' && (
               <DemandesAchatView
                 key={currentUser.id}
                 state={state}
@@ -490,21 +508,25 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'proformas' && (
+            {effectiveTab === 'proformas' && (
               <ProformasBcView
                 key={currentUser.id}
                 state={state}
                 currentUser={currentUser}
                 onStateChange={handleStateChange}
                 onError={handleError}
-                onComposeEmail={(prefill) => {
-                  setEmailPrefill(prefill);
-                  setActiveTab('emails');
-                }}
+                onComposeEmail={
+                  canAccessNavTab(state, currentUser, 'emails')
+                    ? (prefill) => {
+                        setEmailPrefill(prefill);
+                        setActiveTab('emails');
+                      }
+                    : undefined
+                }
               />
             )}
 
-            {activeTab === 'receptions' && (
+            {effectiveTab === 'receptions' && (
               <ReceptionsQuarantaineView
                 key={currentUser.id}
                 state={state}
@@ -514,7 +536,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'stock' && (
+            {effectiveTab === 'stock' && (
               <DistributionsStockView
                 key={currentUser.id}
                 state={state}
@@ -524,7 +546,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'factures' && (
+            {effectiveTab === 'factures' && (
               <FacturesPaiementsView
                 key={currentUser.id}
                 state={state}
@@ -534,7 +556,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'emails' && (
+            {effectiveTab === 'emails' && (
               <EmailsGmailView
                 key={currentUser.id}
                 state={state}
@@ -547,7 +569,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'ia' && (
+            {effectiveTab === 'ia' && (
               <EspaceIaView
                 key={currentUser.id}
                 state={state}
@@ -555,11 +577,15 @@ export default function App() {
                 onStateChange={handleStateChange}
                 onError={handleError}
                 onToast={showToast}
-                onOpenMailbox={() => setActiveTab('emails')}
+                onOpenMailbox={
+                  canAccessNavTab(state, currentUser, 'emails')
+                    ? () => setActiveTab('emails')
+                    : undefined
+                }
               />
             )}
 
-            {activeTab === 'admin' && (
+            {effectiveTab === 'admin' && (
               <AdminAuditView
                 key={currentUser.id}
                 state={state}

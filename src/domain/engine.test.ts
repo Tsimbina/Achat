@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSeedState } from './seed';
 import {
+  approuverDistributionDirecte,
   approuverEtCloturerInventaire,
   approuverRebutQuarantaine,
   calculerColorationStock,
@@ -10,6 +11,7 @@ import {
   convertirVersUniteBase,
   creerBonCommandeDepuisProforma,
   creerDemandeAchat,
+  creerDistributionDirecte,
   creerProforma,
   deciderBonCommande,
   deciderDemandeAchat,
@@ -585,3 +587,141 @@ test('T-20 : Inventaire, seuil 2% et séparation des tâches', () => {
   assert.equal(clo2.inventaire.statut, 'CLOTURE');
   assert.equal(clo2.state.stock['ART-002'].disponible, 195);
 });
+
+test('T-26 : Auto-validation autorisée pour ADMIN et ACHAT, refusée aux autres rôles (RG-APP-04)', () => {
+  const base = createSeedState();
+
+  // 1) ACHAT (u-achat1) peut valider sa propre DA <= S1, > S1 et STOCK
+  const daAchat = creerDemandeAchat(base, {
+    type: 'DEPARTEMENT',
+    departementId: 'DEP-1',
+    demandeurId: 'u-achat1',
+    dateSouhaitee: '2026-12-22',
+    justification: 'Réassort fournitures Achat',
+    lignes: [{ sku: 'ART-002', quantiteDemandee: 20, quantiteServieStock: 0, prixEstimeHt: 10000 }],
+  });
+  const daAchatSub = soumettreDemandeAchat(daAchat.state, {
+    daId: daAchat.da.id,
+    utilisateurId: 'u-achat1',
+    version: daAchat.da.version,
+  });
+  const daAchatApp = deciderDemandeAchat(daAchatSub.state, {
+    daId: daAchatSub.da.id,
+    utilisateurId: 'u-achat1',
+    decision: 'APPROUVEE',
+    version: daAchatSub.da.version,
+  });
+  assert.equal(daAchatApp.da.statut, 'APPROUVEE');
+
+  const daStockAchat = creerDemandeAchat(base, {
+    type: 'STOCK',
+    departementId: 'DEP-STOCK',
+    demandeurId: 'u-achat1',
+    dateSouhaitee: '2026-12-22',
+    justification: 'Réapprovisionnement stock central',
+    lignes: [{ sku: 'ART-002', quantiteDemandee: 30, quantiteServieStock: 0, prixEstimeHt: 10000 }],
+  });
+  const daStockAchatSub = soumettreDemandeAchat(daStockAchat.state, {
+    daId: daStockAchat.da.id,
+    utilisateurId: 'u-achat1',
+    version: daStockAchat.da.version,
+  });
+  const daStockAchatApp = deciderDemandeAchat(daStockAchatSub.state, {
+    daId: daStockAchatSub.da.id,
+    utilisateurId: 'u-achat1',
+    decision: 'APPROUVEE',
+    version: daStockAchatSub.da.version,
+  });
+  assert.equal(daStockAchatApp.da.statut, 'APPROUVEE');
+
+  // 2) ADMIN (u-admin) peut valider sa propre DA > S1
+  const daAdmin = creerDemandeAchat(base, {
+    type: 'DEPARTEMENT',
+    departementId: 'DEP-1',
+    demandeurId: 'u-admin',
+    dateSouhaitee: '2026-12-22',
+    justification: 'Equipement administratif',
+    lignes: [{ sku: 'ART-002', quantiteDemandee: 70, quantiteServieStock: 0, prixEstimeHt: 10000 }],
+  });
+  const daAdminSub = soumettreDemandeAchat(daAdmin.state, {
+    daId: daAdmin.da.id,
+    utilisateurId: 'u-admin',
+    version: daAdmin.da.version,
+  });
+  const daAdminApp = deciderDemandeAchat(daAdminSub.state, {
+    daId: daAdminSub.da.id,
+    utilisateurId: 'u-admin',
+    decision: 'APPROUVEE',
+    version: daAdminSub.da.version,
+  });
+  assert.equal(daAdminApp.da.statut, 'APPROUVEE');
+
+  // 3) ACHAT peut aussi valider sa propre distribution directe et son propre BC
+  const bdAchat = creerDistributionDirecte(base, {
+    departementId: 'DEP-1',
+    demandeurId: 'u-achat1',
+    destinataireNom: 'Acheteur Principal',
+    lignes: [{ sku: 'ART-001', quantite: 2 }],
+  });
+  const bdAchatApp = approuverDistributionDirecte(bdAchat.state, {
+    bdId: bdAchat.distribution.id,
+    utilisateurId: 'u-achat1',
+  });
+  assert.equal(bdAchatApp.distribution.statut, 'APPROUVE');
+
+  const pfAchat = creerProforma(daAchatApp.state, {
+    fournisseurId: 'FRN-A',
+    dateValidite: '2027-02-01',
+    delaiLivraisonJours: 3,
+    creditPaiementJours: 30,
+    lignes: [{ sku: 'ART-002', quantite: 20, prixUnitaireHt: 10000, daLigneId: daAchatApp.da.lignes[0].id }],
+    daIds: [daAchatApp.da.id],
+    utilisateurId: 'u-achat1',
+  });
+  const selAchat = selectionnerProforma(pfAchat.state, {
+    proformaRetenuId: pfAchat.proforma.id,
+    proformasComparesIds: [pfAchat.proforma.id],
+    justification: 'Fournisseur retenu <= S2',
+    utilisateurId: 'u-achat1',
+  });
+  const bcAchat = creerBonCommandeDepuisProforma(selAchat.state, {
+    proformaId: pfAchat.proforma.id,
+    utilisateurId: 'u-achat1',
+  });
+  const bcAchatSub = soumettreBonCommande(bcAchat.state, {
+    bcId: bcAchat.bc.id,
+    utilisateurId: 'u-achat1',
+    version: bcAchat.bc.version,
+  });
+  const bcAchatApp = deciderBonCommande(bcAchatSub.state, {
+    bcId: bcAchatSub.bc.id,
+    utilisateurId: 'u-achat1',
+    decision: 'APPROUVE',
+    version: bcAchatSub.bc.version,
+  });
+  assert.equal(bcAchatApp.bc.statut, 'APPROUVE');
+
+  // 4) CHEF_SERVICE (u-chef1) ne peut toujours pas approuver sa propre DA (> S1)
+  const daChef = creerDemandeAchat(base, {
+    type: 'DEPARTEMENT',
+    departementId: 'DEP-1',
+    demandeurId: 'u-chef1',
+    dateSouhaitee: '2026-12-22',
+    justification: 'Demande chef DEP-1',
+    lignes: [{ sku: 'ART-002', quantiteDemandee: 60, quantiteServieStock: 0, prixEstimeHt: 10000 }],
+  });
+  const daChefSub = soumettreDemandeAchat(daChef.state, {
+    daId: daChef.da.id,
+    utilisateurId: 'u-chef1',
+    version: daChef.da.version,
+  });
+  assert.throws(() =>
+    deciderDemandeAchat(daChefSub.state, {
+      daId: daChefSub.da.id,
+      utilisateurId: 'u-chef1',
+      decision: 'APPROUVEE',
+      version: daChefSub.da.version,
+    })
+  );
+});
+

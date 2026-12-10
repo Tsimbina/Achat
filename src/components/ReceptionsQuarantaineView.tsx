@@ -10,6 +10,12 @@ import {
   formatDateFr,
   validerReception,
 } from '../domain/engine';
+import {
+  canAccessNavTab,
+  canApproveRebut,
+  canDecideQuarantine,
+  canReceiveGoods,
+} from '../domain/permissions';
 import { StatusLabel } from './StatusText';
 
 interface Props {
@@ -97,16 +103,34 @@ export const ReceptionsQuarantaineView: React.FC<Props> = ({
     }
   };
 
+  const allowAccess = canAccessNavTab(state, currentUser, 'receptions');
+  const allowReceive = canReceiveGoods(state, currentUser);
+  const allowQuarantine = canDecideQuarantine(state, currentUser);
+  const allowRebut = canApproveRebut(state, currentUser);
+
+  if (!allowAccess) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
+        Accès restreint : les réceptions et le contrôle qualité sont réservés aux rôles Magasinier, Contrôleur qualité, Achat et Administration.
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Réceptions, Quarantaine &amp; Retours</h1>
+        <h1 className="text-2xl font-bold text-slate-900">
+          {allowReceive ? 'Réceptions, Quarantaine & Retours' : 'Contrôle Qualité & Quarantaine'}
+        </h1>
         <p className="text-sm text-slate-600 mt-1">
-          Contrôle atomique des livraisons (RG-REC-07), conversions d’unités, quarantaine et retours fournisseurs
+          {allowReceive
+            ? 'Contrôle atomique des livraisons (RG-REC-07), conversions d’unités, quarantaine et retours fournisseurs'
+            : 'Traitement des lots en quarantaine (libération, retour fournisseur ou mise au rebut)'}
         </p>
       </div>
 
-      {/* Formulaire nouvelle réception */}
+      {/* Formulaire nouvelle réception (Magasinier / Admin uniquement) */}
+      {allowReceive && (
       <form
         onSubmit={handleValidateReception}
         className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
@@ -293,6 +317,7 @@ export const ReceptionsQuarantaineView: React.FC<Props> = ({
           </>
         )}
       </form>
+      )}
 
       {/* Quarantaine (RG-QUA) */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
@@ -320,7 +345,7 @@ export const ReceptionsQuarantaineView: React.FC<Props> = ({
                   <p className="text-xs font-mono text-slate-700">Quantité bloquée : {q.quantite}</p>
                 </div>
 
-                {q.statut === 'EN_ATTENTE' && (
+                {q.statut === 'EN_ATTENTE' && allowQuarantine && (
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="text"
@@ -389,7 +414,7 @@ export const ReceptionsQuarantaineView: React.FC<Props> = ({
                   </div>
                 )}
 
-                {q.statut === 'REBUT_A_APPROUVER' && (
+                {q.statut === 'REBUT_A_APPROUVER' && allowRebut && (
                   <button
                     type="button"
                     onClick={() => {
@@ -474,7 +499,7 @@ export const ReceptionsQuarantaineView: React.FC<Props> = ({
                       {rf.lignes.map((l) => `${l.quantite} × ${l.sku} (${l.motif})`).join(', ')}
                     </p>
                   </div>
-                  {rf.statut === 'A_EXPEDIER' && (
+                  {rf.statut === 'A_EXPEDIER' && allowReceive && (
                     <button
                       type="button"
                       onClick={() => {

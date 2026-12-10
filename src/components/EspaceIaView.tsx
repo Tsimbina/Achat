@@ -3,6 +3,7 @@ import { Bot, FileUp, Mail, RefreshCw, TableProperties, Send, Check } from 'luci
 import { ProcurementState, Utilisateur } from '../domain/types';
 import { calculerSuggestionsReappro, creerDemandeAchat, formatAr } from '../domain/engine';
 import { isValidEmailAddress } from '../domain/gmailFormat';
+import { getAllowedIaSubTabs, type IaSubTab } from '../domain/permissions';
 import { postIaJson } from '../services/iaClient';
 import {
   getCachedGmailAccessToken,
@@ -87,6 +88,18 @@ export const EspaceIaView: React.FC<Props> = ({
   }, []);
 
   const reappro = calculerSuggestionsReappro(state);
+  const allowedSubTabs = getAllowedIaSubTabs(state, currentUser);
+  const effectiveSubTab: IaSubTab = allowedSubTabs.includes(subTab)
+    ? subTab
+    : allowedSubTabs[0] || 'assistant';
+
+  if (allowedSubTabs.length === 0) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
+        Accès restreint : aucune fonctionnalité d’assistant IA n’est activée pour votre rôle.
+      </div>
+    );
+  }
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,27 +217,29 @@ export const EspaceIaView: React.FC<Props> = ({
 
         <div className="flex flex-wrap gap-1 p-1 bg-slate-200/70 rounded-lg">
           {[
-            { id: 'assistant', label: 'Assistant (IA-05)' },
-            { id: 'extraction', label: 'Extraction (IA-01)' },
-            { id: 'reappro', label: `Réappro (${reappro.length})` },
-            { id: 'tabulaire', label: 'Import CSV (IA-07)' },
-            { id: 'email', label: 'Emails (IA-04)' },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setSubTab(t.id as typeof subTab)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
-                subTab === t.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+            { id: 'assistant' as const, label: 'Assistant (IA-05)' },
+            { id: 'extraction' as const, label: 'Extraction (IA-01)' },
+            { id: 'reappro' as const, label: `Réappro (${reappro.length})` },
+            { id: 'tabulaire' as const, label: 'Import CSV (IA-07)' },
+            { id: 'email' as const, label: 'Emails (IA-04)' },
+          ]
+            .filter((t) => allowedSubTabs.includes(t.id))
+            .map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                  effectiveSubTab === t.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
         </div>
       </div>
 
-      {subTab === 'assistant' && (
+      {effectiveSubTab === 'assistant' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-center gap-2">
             <Bot className="w-5 h-5 text-teal-700" aria-hidden="true" />
@@ -289,7 +304,7 @@ export const EspaceIaView: React.FC<Props> = ({
         </div>
       )}
 
-      {subTab === 'extraction' && (
+      {effectiveSubTab === 'extraction' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-2">
@@ -364,7 +379,7 @@ export const EspaceIaView: React.FC<Props> = ({
         </div>
       )}
 
-      {subTab === 'reappro' && (
+      {effectiveSubTab === 'reappro' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-center gap-2">
             <RefreshCw className="w-5 h-5 text-teal-700" aria-hidden="true" />
@@ -416,7 +431,7 @@ export const EspaceIaView: React.FC<Props> = ({
         </div>
       )}
 
-      {subTab === 'tabulaire' && (
+      {effectiveSubTab === 'tabulaire' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-center gap-2">
             <TableProperties className="w-5 h-5 text-teal-700" aria-hidden="true" />
@@ -481,7 +496,7 @@ export const EspaceIaView: React.FC<Props> = ({
         </div>
       )}
 
-      {subTab === 'email' && (
+      {effectiveSubTab === 'email' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">

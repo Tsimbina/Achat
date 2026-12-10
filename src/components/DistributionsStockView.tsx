@@ -11,6 +11,13 @@ import {
   saisirComptageInventaire,
   servirDistribution,
 } from '../domain/engine';
+import {
+  canApproveDistribution,
+  canCreateDa,
+  canServeDistribution,
+  getAllowedStockSubTabs,
+  type StockSubTab,
+} from '../domain/permissions';
 import { StatusLabel } from './StatusText';
 
 interface Props {
@@ -40,6 +47,21 @@ export const DistributionsStockView: React.FC<Props> = ({
   const [comptages, setComptages] = useState<Record<string, { qte: number; prix?: number; motif?: string }>>({});
 
   const canSeePrices = !currentUser.roles.every((r) => r === 'DEMANDEUR');
+  const allowedSubTabs = getAllowedStockSubTabs(state, currentUser);
+  const effectiveSubTab: StockSubTab = allowedSubTabs.includes(subTab)
+    ? subTab
+    : allowedSubTabs[0] || 'stock';
+  const allowRequestDistribution = canCreateDa(state, currentUser);
+  const allowApproveDistribution = canApproveDistribution(state, currentUser);
+  const allowServeDistribution = canServeDistribution(state, currentUser);
+
+  if (allowedSubTabs.length === 0) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
+        Accès restreint : votre rôle n’a pas accès aux distributions ni au stock.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -51,41 +73,33 @@ export const DistributionsStockView: React.FC<Props> = ({
           </p>
         </div>
         <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start">
-          <button
-            type="button"
-            onClick={() => setSubTab('distributions')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
-              subTab === 'distributions' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-            }`}
-          >
-            Distributions ({state.distributions.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('stock')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
-              subTab === 'stock' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-            }`}
-          >
-            Stock &amp; Mouvements
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('inventaires')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
-              subTab === 'inventaires' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-            }`}
-          >
-            Inventaires ({state.inventaires.length})
-          </button>
+          {[
+            { id: 'distributions' as const, label: `Distributions (${state.distributions.length})` },
+            { id: 'stock' as const, label: 'Stock & Mouvements' },
+            { id: 'inventaires' as const, label: `Inventaires (${state.inventaires.length})` },
+          ]
+            .filter((t) => allowedSubTabs.includes(t.id))
+            .map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                  effectiveSubTab === t.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
         </div>
       </div>
 
-      {subTab === 'distributions' && (
+      {effectiveSubTab === 'distributions' && (
         <div className="space-y-6">
           {/* Demande directe */}
-          <form
-            onSubmit={(e) => {
+          {allowRequestDistribution && (
+            <form
+              onSubmit={(e) => {
               e.preventDefault();
               try {
                 const res = creerDistributionDirecte(state, {
@@ -145,6 +159,7 @@ export const DistributionsStockView: React.FC<Props> = ({
               </button>
             </div>
           </form>
+          )}
 
           {/* Liste BD */}
           <div className="space-y-4">
@@ -208,7 +223,7 @@ export const DistributionsStockView: React.FC<Props> = ({
                 </div>
 
                 <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
-                  {bd.statut === 'EN_ATTENTE_APPROBATION' && (
+                  {bd.statut === 'EN_ATTENTE_APPROBATION' && allowApproveDistribution && (
                     <button
                       type="button"
                       onClick={() => {
@@ -228,7 +243,7 @@ export const DistributionsStockView: React.FC<Props> = ({
                     </button>
                   )}
 
-                  {['APPROUVE', 'PARTIELLEMENT_SERVI'].includes(bd.statut) && (
+                  {['APPROUVE', 'PARTIELLEMENT_SERVI'].includes(bd.statut) && allowServeDistribution && (
                     <button
                       type="button"
                       onClick={() => {
@@ -289,7 +304,7 @@ export const DistributionsStockView: React.FC<Props> = ({
         </div>
       )}
 
-      {subTab === 'stock' && (
+      {effectiveSubTab === 'stock' && (
         <div className="space-y-6">
           <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <h2 className="text-base font-semibold text-slate-900">État du stock (dépôt central)</h2>
@@ -384,7 +399,7 @@ export const DistributionsStockView: React.FC<Props> = ({
         </div>
       )}
 
-      {subTab === 'inventaires' && (
+      {effectiveSubTab === 'inventaires' && (
         <div className="space-y-6">
           <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-wrap items-end justify-between gap-4">
             <div className="flex items-end gap-4">

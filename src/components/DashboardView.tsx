@@ -2,6 +2,13 @@ import React, { useState } from 'react';
 import { Sparkles, ArrowRight, Bell, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { ProcurementState, Utilisateur } from '../domain/types';
 import { calculerIndicateurs, calculerSuggestionsReappro, formatAr, formatDateFr } from '../domain/engine';
+import {
+  canAccessNavTab,
+  canCreateDa,
+  getAllowedIaSubTabs,
+  getWorkspaceTitleForUser,
+  type NavTab,
+} from '../domain/permissions';
 import { StatusLabel } from './StatusText';
 import { postIaJson } from '../services/iaClient';
 
@@ -21,6 +28,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const ind = calculerIndicateurs(state);
   const reappro = calculerSuggestionsReappro(state);
   const canSeePrices = !currentUser.roles.every((r) => r === 'DEMANDEUR');
+  const workspaceTitle = getWorkspaceTitleForUser(state, currentUser);
+  const allowCreateDa = canCreateDa(state, currentUser);
+  const allowAdmin = canAccessNavTab(state, currentUser, 'admin');
+  const allowReapproIa = getAllowedIaSubTabs(state, currentUser).includes('reappro');
+  const allowDemandes = canAccessNavTab(state, currentUser, 'demandes');
 
   const [iaSummary, setIaSummary] = useState<string | null>(null);
   const [iaLoading, setIaLoading] = useState(false);
@@ -47,20 +59,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     <div className="space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Tableau de bord des achats</h1>
+          <h1 className="text-2xl font-bold text-slate-900">Tableau de bord — {workspaceTitle}</h1>
           <p className="text-sm text-slate-600 mt-1">
-            Exercice {state.exercice} · Vue consolidée et indicateurs calculés côté serveur
+            Exercice {state.exercice} · Vue consolidée adaptée à votre rôle
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => onNavigate('demandes')}
-            className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            Nouvelle demande d’achat
-          </button>
-        </div>
+        {allowCreateDa && (
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onNavigate('demandes')}
+              className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              Nouvelle demande d’achat
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Grille KPIs (sans cartes imbriquées, bordures 1px) */}
@@ -142,13 +156,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-slate-900">Budgets par département</h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('admin')}
-              className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
-            >
-              Gérer les budgets
-            </button>
+            {allowAdmin && (
+              <button
+                type="button"
+                onClick={() => onNavigate('admin')}
+                className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
+              >
+                Gérer les budgets
+              </button>
+            )}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[540px] text-sm text-left">
@@ -190,14 +206,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>Articles sous seuil minimum ({reappro.length})</span>
                 </p>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('ia')}
-                  className="text-xs font-medium text-teal-700 hover:underline inline-flex items-center gap-1"
-                >
-                  <span>Propositions IA-06</span>
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
+                {allowReapproIa && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('ia')}
+                    className="text-xs font-medium text-teal-700 hover:underline inline-flex items-center gap-1"
+                  >
+                    <span>Propositions IA-06</span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
               </div>
               <div className="space-y-1">
                 {reappro.map((r) => (
@@ -236,13 +254,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onNavigate(n.lienModule)}
-                      className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
-                    >
-                      Ouvrir
-                    </button>
+                    {canAccessNavTab(state, currentUser, n.lienModule as NavTab) && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(n.lienModule)}
+                        className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
+                      >
+                        Ouvrir
+                      </button>
+                    )}
                     <button
                       type="button"
                       aria-label={`Marquer la notification ${n.documentNumero || n.id} comme lue`}
@@ -263,13 +283,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-slate-900">Dernières demandes d’achat</h2>
-          <button
-            type="button"
-            onClick={() => onNavigate('demandes')}
-            className="text-xs font-medium text-teal-700 hover:underline"
-          >
-            Voir toutes les DA
-          </button>
+          {allowDemandes && (
+            <button
+              type="button"
+              onClick={() => onNavigate('demandes')}
+              className="text-xs font-medium text-teal-700 hover:underline"
+            >
+              Voir toutes les DA
+            </button>
+          )}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">

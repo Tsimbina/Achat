@@ -440,17 +440,19 @@ function verifierApprobateurEtape(
   etape: ApprobationEtape,
   etapesPrecedentes: ApprobationEtape[]
 ): RoleCode {
-  // RG-APP-04 : L'auteur ou le soumetteur ne peut pas approuver
-  if (approbateurId === auteurId) {
+  const user = getUserOrThrow(state, approbateurId);
+  const { roles, departementsChef } = getRolesEffectifs(state, user);
+
+  // RG-APP-04 : L'auteur ou le soumetteur ne peut pas approuver,
+  // sauf s'il dispose du rôle ADMIN ou ACHAT (auto-validation autorisée)
+  const canSelfApprove = roles.some((r) => r === 'ADMIN' || r === 'ACHAT');
+  if (approbateurId === auteurId && !canSelfApprove) {
     throw new Error('Séparation des tâches (RG-APP-04) : le créateur ne peut pas approuver son propre document.');
   }
   // RG-APP-03 : Une personne ne satisfait qu'une seule étape sur un document
   if (etapesPrecedentes.some((e) => e.decision === 'APPROUVEE' && e.decideParId === approbateurId)) {
     throw new Error('Séparation des tâches (RG-APP-03) : une même personne ne peut pas valider deux étapes du même document.');
   }
-
-  const user = getUserOrThrow(state, approbateurId);
-  const { roles, departementsChef } = getRolesEffectifs(state, user);
 
   // Vérification par rôle autorisé sur l'étape
   for (const r of etape.rolesAutorises) {
