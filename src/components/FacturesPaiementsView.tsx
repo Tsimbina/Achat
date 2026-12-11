@@ -45,10 +45,11 @@ export const FacturesPaiementsView: React.FC<Props> = ({
     ? facBcId
     : state.bonsCommande[0]?.id || '';
   const [facNumFrn, setFacNumFrn] = useState('');
-  const [facDate, setFacDate] = useState('2026-12-08');
+  const [facDate, setFacDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [facQty, setFacQty] = useState(55);
   const [facPu, setFacPu] = useState(10000);
   const [motifEcart, setMotifEcart] = useState<Record<string, string>>({});
+  const [payMotif, setPayMotif] = useState<Record<string, string>>({});
   const [iaAnomalie, setIaAnomalie] = useState<Record<string, string>>({});
   const [iaLoadingId, setIaLoadingId] = useState<string | null>(null);
 
@@ -201,7 +202,7 @@ export const FacturesPaiementsView: React.FC<Props> = ({
             <form onSubmit={handleSaisirFacture} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
               <h2 className="text-base font-semibold text-slate-900">Nouvelle facture (rapprochement à 3 voies)</h2>
               <div className="grid grid-cols-1 sm:grid-cols-5 gap-4">
-                <div className="sm:col-span-2">
+                <div className="sm:col-span-2 min-w-0">
                   <label className="block text-xs font-medium text-slate-700 mb-1">Bon de commande lié</label>
                   <select
                     value={effectiveFacBcId}
@@ -213,7 +214,7 @@ export const FacturesPaiementsView: React.FC<Props> = ({
                         setFacPu(b.lignes[0].prixUnitaireHt);
                       }
                     }}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     {state.bonsCommande.map((b) => (
                       <option key={b.id} value={b.id}>
@@ -444,7 +445,7 @@ export const FacturesPaiementsView: React.FC<Props> = ({
                   const r = preparerPaiement(state, {
                     fournisseurId: fac.fournisseurId,
                     montantTotal: payMontant,
-                    date: '2026-12-08',
+                    date: new Date().toISOString().slice(0, 10),
                     mode: payMode,
                     reference: payRef,
                     affectations: [{ factureId: fac.id, montant: payMontant }],
@@ -455,19 +456,19 @@ export const FacturesPaiementsView: React.FC<Props> = ({
                   onError(err instanceof Error ? err.message : 'Erreur préparation paiement.');
                 }
               }}
-              className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+              className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 min-w-0"
             >
               <h2 className="text-base font-semibold text-slate-900">Préparer un paiement (Comptable)</h2>
               {facturesPayables.length === 0 ? (
                 <p className="text-sm text-slate-500">Aucune facture payable actuellement.</p>
               ) : (
                 <div className="space-y-3">
-                  <div>
+                  <div className="min-w-0">
                     <label className="block text-xs font-medium text-slate-700 mb-1">Facture à régler</label>
                     <select
                       value={effectivePayFacId}
                       onChange={(e) => setPayFacId(e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                      className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                     >
                       {facturesPayables.map((f) => {
                         const solde = Math.max(0, f.montantValideTtc - f.montantAvoirsTtc - f.montantPayeTtc);
@@ -479,8 +480,8 @@ export const FacturesPaiementsView: React.FC<Props> = ({
                       })}
                     </select>
                   </div>
-                  <div className="grid grid-cols-3 gap-3">
-                    <div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="min-w-0">
                       <label className="block text-xs font-medium text-slate-700 mb-1">Montant (Ar)</label>
                       <input
                         type="number"
@@ -490,12 +491,12 @@ export const FacturesPaiementsView: React.FC<Props> = ({
                         className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                       />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <label className="block text-xs font-medium text-slate-700 mb-1">Mode</label>
                       <select
                         value={payMode}
                         onChange={(e) => setPayMode(e.target.value as ModePaiement)}
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                        className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                       >
                         <option value="VIREMENT">Virement</option>
                         <option value="CHEQUE">Chèque</option>
@@ -503,7 +504,7 @@ export const FacturesPaiementsView: React.FC<Props> = ({
                         <option value="ESPECES">Espèces</option>
                       </select>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <label className="block text-xs font-medium text-slate-700 mb-1">Référence</label>
                       <input
                         type="text"
@@ -541,16 +542,16 @@ export const FacturesPaiementsView: React.FC<Props> = ({
                   onError(err instanceof Error ? err.message : 'Erreur saisie avoir.');
                 }
               }}
-              className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+              className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 min-w-0"
             >
               <h2 className="text-base font-semibold text-slate-900">Enregistrer un avoir fournisseur</h2>
               <div className="space-y-3">
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-medium text-slate-700 mb-1">Facture concernée</label>
                   <select
                     value={effectiveAvoirFacId}
                     onChange={(e) => setAvoirFacId(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     {state.factures.map((f) => (
                       <option key={f.id} value={f.id}>
@@ -620,12 +621,20 @@ export const FacturesPaiementsView: React.FC<Props> = ({
                         {p.mode} · Réf. {p.reference} · {formatDateFr(p.date)}
                       </p>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-sm font-bold tabular-nums text-slate-900">
                         {formatAr(p.montantTotal)}
                       </span>
                       {p.statut === 'PREPARE' && (
                         <>
+                          <input
+                            type="text"
+                            aria-label={`Motif décision paiement ${p.numero}`}
+                            placeholder="Motif (rejet ou auto-validation ADMIN)"
+                            value={payMotif[p.id] || ''}
+                            onChange={(e) => setPayMotif((m) => ({ ...m, [p.id]: e.target.value }))}
+                            className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg w-52 max-w-full"
+                          />
                           <button
                             type="button"
                             onClick={() => {
@@ -634,6 +643,7 @@ export const FacturesPaiementsView: React.FC<Props> = ({
                                   paiementId: p.id,
                                   validateurId: currentUser.id,
                                   decision: 'VALIDE',
+                                  motif: payMotif[p.id],
                                 });
                                 onStateChange(r.state, `Paiement ${p.numero} validé.`);
                               } catch (err) {
@@ -653,7 +663,7 @@ export const FacturesPaiementsView: React.FC<Props> = ({
                                   paiementId: p.id,
                                   validateurId: currentUser.id,
                                   decision: 'REJETE',
-                                  motif: 'Rejeté par Finance',
+                                  motif: payMotif[p.id] || '',
                                 });
                                 onStateChange(r.state, `Paiement ${p.numero} rejeté.`);
                               } catch (err) {

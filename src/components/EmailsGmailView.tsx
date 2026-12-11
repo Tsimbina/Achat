@@ -561,7 +561,7 @@ export const EmailsGmailView: React.FC<EmailsGmailViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 border border-slate-200 rounded-lg p-4">
-            <div>
+            <div className="min-w-0">
               <label htmlFor="gmail-supplier-select" className="block text-xs font-medium text-slate-700 mb-1">
                 Pré-remplir destinataire fournisseur
               </label>
@@ -574,7 +574,7 @@ export const EmailsGmailView: React.FC<EmailsGmailViewProps> = ({
                   const frn = state.fournisseurs.find((f) => f.id === id);
                   if (frn?.email) setComposeTo(frn.email);
                 }}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
                 {state.fournisseurs.map((f) => (
                   <option key={f.id} value={f.id}>
@@ -583,7 +583,7 @@ export const EmailsGmailView: React.FC<EmailsGmailViewProps> = ({
                 ))}
               </select>
             </div>
-            <div>
+            <div className="min-w-0">
               <label htmlFor="gmail-bc-select" className="block text-xs font-medium text-slate-700 mb-1">
                 Bon de commande associé (pour brouillon IA)
               </label>
@@ -603,7 +603,7 @@ export const EmailsGmailView: React.FC<EmailsGmailViewProps> = ({
                     }
                   }
                 }}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
                 <option value="">Aucun BC spécifique</option>
                 {state.bonsCommande.map((bc) => (

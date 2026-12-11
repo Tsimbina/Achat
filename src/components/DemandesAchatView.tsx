@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Plus, Search, Trash2, Check, X, RotateCcw } from 'lucide-react';
 import { DaType, ProcurementState, Utilisateur } from '../domain/types';
 import {
@@ -8,8 +8,10 @@ import {
   deciderDemandeAchat,
   formatAr,
   formatDateFr,
+  getArticlesAutorises,
   retirerDemandeAchat,
   soumettreDemandeAchat,
+  utilisateurPeutToutDemander,
 } from '../domain/engine';
 import { StatusLabel } from './StatusText';
 
@@ -33,11 +35,23 @@ export const DemandesAchatView: React.FC<Props> = ({ state, currentUser, onState
   const [recherche, setRecherche] = useState('');
   const [showForm, setShowForm] = useState(false);
 
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const defaultFutureDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
   const [typeDa, setTypeDa] = useState<DaType>('DEPARTEMENT');
   const [departementId, setDepartementId] = useState(currentUser.departementId || 'DEP-1');
-  const [dateSouhaitee, setDateSouhaitee] = useState('2026-12-28');
+  const [dateSouhaitee, setDateSouhaitee] = useState(defaultFutureDate);
   const [justification, setJustification] = useState('');
-  const firstArt = state.articles[0];
+
+  const canRequestAllProducts = utilisateurPeutToutDemander(state, currentUser);
+  const effectiveDeptId =
+    typeDa === 'STOCK'
+      ? 'DEP-STOCK'
+      : canRequestAllProducts
+        ? departementId
+        : currentUser.departementId || departementId;
+  const allowedArticles = getArticlesAutorises(state, currentUser.id, effectiveDeptId, typeDa);
+  const firstArt = allowedArticles[0] || state.articles[0];
+
   const [lignes, setLignes] = useState<DraftLine[]>([
     {
       sku: firstArt?.sku || 'ART-001',
@@ -47,6 +61,31 @@ export const DemandesAchatView: React.FC<Props> = ({ state, currentUser, onState
       prixEstimeHt: firstArt?.dernierPrixHt || 18000,
     },
   ]);
+
+  useEffect(() => {
+    if (!canRequestAllProducts && currentUser.departementId && departementId !== currentUser.departementId) {
+      setDepartementId(currentUser.departementId);
+    }
+  }, [canRequestAllProducts, currentUser.departementId, departementId]);
+
+  useEffect(() => {
+    const allowedSet = new Set(allowedArticles.map((a) => a.sku));
+    const fallback = allowedArticles[0];
+    if (!fallback) return;
+    setLignes((prev) =>
+      prev.map((l) => {
+        if (allowedSet.has(l.sku)) return l;
+        const dispo = state.stock[fallback.sku]?.disponible ?? 0;
+        return {
+          ...l,
+          sku: fallback.sku,
+          uniteSaisie: fallback.uniteBase,
+          quantiteServieStock: typeDa === 'STOCK' ? 0 : Math.min(l.quantiteDemandee, dispo),
+          prixEstimeHt: fallback.dernierPrixHt || 10000,
+        };
+      })
+    );
+  }, [currentUser.id, effectiveDeptId, typeDa, state.articles]);
 
   const [motifAction, setMotifAction] = useState<Record<string, string>>({});
 
@@ -106,7 +145,7 @@ export const DemandesAchatView: React.FC<Props> = ({ state, currentUser, onState
     try {
       const created = creerDemandeAchat(state, {
         type: typeDa,
-        departementId,
+        departementId: effectiveDeptId,
         demandeurId: currentUser.id,
         dateSouhaitee,
         justification,
@@ -170,7 +209,7 @@ export const DemandesAchatView: React.FC<Props> = ({ state, currentUser, onState
           <h2 className="text-base font-semibold text-slate-900">Nouvelle demande d’achat</h2>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
+            <div className="min-w-0">
               <label htmlFor="da-type" className="block text-xs font-medium text-slate-700 mb-1">
                 Type de demande
               </label>
@@ -178,23 +217,23 @@ export const DemandesAchatView: React.FC<Props> = ({ state, currentUser, onState
                 id="da-type"
                 value={typeDa}
                 onChange={(e) => setTypeDa(e.target.value as DaType)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
                 <option value="DEPARTEMENT">Département</option>
                 {canCreateStock && <option value="STOCK">Stock central (réapprovisionnement)</option>}
               </select>
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label htmlFor="da-dept" className="block text-xs font-medium text-slate-700 mb-1">
                 Département imputé
               </label>
               <select
                 id="da-dept"
-                value={typeDa === 'STOCK' ? 'DEP-STOCK' : departementId}
-                disabled={typeDa === 'STOCK'}
+                value={effectiveDeptId}
+                disabled={typeDa === 'STOCK' || (!canRequestAllProducts && Boolean(currentUser.departementId))}
                 onChange={(e) => setDepartementId(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+                className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
               >
                 {state.departements
                   .filter((d) => (typeDa === 'STOCK' ? d.id === 'DEP-STOCK' : d.id !== 'DEP-STOCK'))
@@ -206,7 +245,7 @@ export const DemandesAchatView: React.FC<Props> = ({ state, currentUser, onState
               </select>
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label htmlFor="da-date" className="block text-xs font-medium text-slate-700 mb-1">
                 Date souhaitée
               </label>
@@ -214,6 +253,7 @@ export const DemandesAchatView: React.FC<Props> = ({ state, currentUser, onState
                 id="da-date"
                 type="date"
                 required
+                min={todayStr}
                 value={dateSouhaitee}
                 onChange={(e) => setDateSouhaitee(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
@@ -237,8 +277,15 @@ export const DemandesAchatView: React.FC<Props> = ({ state, currentUser, onState
           </div>
 
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-medium text-slate-900">Lignes d’articles</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-medium text-slate-900">Lignes d’articles</h3>
+                <p className="text-xs text-slate-500">
+                  {canRequestAllProducts
+                    ? `Département Achats / Admin : accès à tous les produits (${allowedArticles.length} articles disponibles).`
+                    : `Produits autorisés pour ${effectiveDeptId} (${allowedArticles.length} articles) — seul le département Achats peut tout demander.`}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() =>
@@ -273,21 +320,19 @@ export const DemandesAchatView: React.FC<Props> = ({ state, currentUser, onState
               return (
                 <div key={idx} className="border border-slate-200 rounded-lg p-4 space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
-                    <div className="sm:col-span-2">
+                    <div className="sm:col-span-2 min-w-0">
                       <label className="block text-xs text-slate-600 mb-1">Article</label>
                       <select
                         aria-label={`Article ligne ${idx + 1}`}
                         value={l.sku}
                         onChange={(e) => handleArticleChange(idx, e.target.value)}
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                        className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                       >
-                        {state.articles
-                          .filter((a) => a.actif)
-                          .map((a) => (
-                            <option key={a.sku} value={a.sku}>
-                              {a.sku} — {a.libelle} ({a.uniteBase})
-                            </option>
-                          ))}
+                        {allowedArticles.map((a) => (
+                          <option key={a.sku} value={a.sku}>
+                            {a.sku} — {a.libelle} ({a.uniteBase})
+                          </option>
+                        ))}
                       </select>
                     </div>
 
@@ -517,35 +562,37 @@ export const DemandesAchatView: React.FC<Props> = ({ state, currentUser, onState
                       </button>
                     )}
 
-                    {da.statut === 'SOUMISE' && da.demandeurId === currentUser.id && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runAction(() => {
-                            const r = retirerDemandeAchat(state, {
-                              daId: da.id,
-                              utilisateurId: currentUser.id,
-                              version: da.version,
-                            });
-                            return { state: r.state, message: `${da.numero} retirée en brouillon.` };
-                          })
-                        }
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Retirer</span>
-                      </button>
-                    )}
+                    {da.statut === 'SOUMISE' &&
+                      (da.demandeurId === currentUser.id || currentUser.roles.includes('ADMIN')) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            runAction(() => {
+                              const r = retirerDemandeAchat(state, {
+                                daId: da.id,
+                                utilisateurId: currentUser.id,
+                                version: da.version,
+                                motif: motifAction[da.id],
+                              });
+                              return { state: r.state, message: `${da.numero} retirée en brouillon.` };
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Retirer</span>
+                        </button>
+                      )}
 
                     {da.statut === 'SOUMISE' && etapeCourante && (
                       <>
                         <input
                           type="text"
                           aria-label={`Motif décision ${da.numero}`}
-                          placeholder="Motif (obligatoire si rejet/dépassement)"
+                          placeholder="Motif (rejet, dépassement, 2e étape ou retrait ADMIN)"
                           value={motifAction[da.id] || ''}
                           onChange={(e) => setMotifAction((m) => ({ ...m, [da.id]: e.target.value }))}
-                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg w-56"
+                          className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg w-60 max-w-full"
                         />
                         <button
                           type="button"
@@ -596,22 +643,32 @@ export const DemandesAchatView: React.FC<Props> = ({ state, currentUser, onState
                     {['BROUILLON', 'APPROUVEE'].includes(da.statut) &&
                       (da.demandeurId === currentUser.id ||
                         currentUser.roles.some((r) => ['ACHAT', 'ADMIN'].includes(r))) && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            runAction(() => {
-                              const r = annulerDemandeAchat(state, {
-                                daId: da.id,
-                                utilisateurId: currentUser.id,
-                                motif: motifAction[da.id] || 'Annulation demandée par utilisateur',
-                              });
-                              return { state: r.state, message: `${da.numero} annulée.` };
-                            })
-                          }
-                          className="px-3 py-1.5 text-xs font-medium text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-50 whitespace-nowrap"
-                        >
-                          Annuler la DA
-                        </button>
+                        <>
+                          <input
+                            type="text"
+                            aria-label={`Motif annulation ${da.numero}`}
+                            placeholder="Motif d’annulation obligatoire"
+                            value={motifAction[da.id] || ''}
+                            onChange={(e) => setMotifAction((m) => ({ ...m, [da.id]: e.target.value }))}
+                            className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg w-52 max-w-full"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              runAction(() => {
+                                const r = annulerDemandeAchat(state, {
+                                  daId: da.id,
+                                  utilisateurId: currentUser.id,
+                                  motif: motifAction[da.id] || '',
+                                });
+                                return { state: r.state, message: `${da.numero} annulée.` };
+                              })
+                            }
+                            className="px-3 py-1.5 text-xs font-medium text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-50 whitespace-nowrap"
+                          >
+                            Annuler la DA
+                          </button>
+                        </>
                       )}
                   </div>
                 </div>

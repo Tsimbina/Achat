@@ -45,9 +45,10 @@ export type QuarantaineStatut =
   | 'LIBEREE'
   | 'RETOURNEE'
   | 'REBUT_A_APPROUVER'
-  | 'REBUTEE';
+  | 'REBUTEE'
+  | 'ANNULEE';
 
-export type RetourStatut = 'A_EXPEDIER' | 'EXPEDIE' | 'AVOIR_ATTENDU' | 'SOLDE';
+export type RetourStatut = 'A_EXPEDIER' | 'EXPEDIE' | 'AVOIR_ATTENDU' | 'SOLDE' | 'ANNULE';
 export type DistStatut =
   | 'EN_ATTENTE_APPROBATION'
   | 'APPROUVE'
@@ -149,6 +150,7 @@ export interface Article {
   seuilMaximum: number;
   actif: boolean;
   dernierPrixHt?: number;
+  departementsAutorises?: string[];
 }
 
 export interface Fournisseur {
@@ -341,6 +343,12 @@ export interface BonCommande {
   modifieLe: string;
   motifAnnulation?: string;
   avenants: { version: number; date: string; auteurId: string; motif: string }[];
+  avenantEnAttente?: {
+    precedentStatut: 'APPROUVE' | 'PARTIELLEMENT_RECU';
+    ancienDelaiLivraisonJours: number;
+    ancienLieuLivraison: string;
+    lignesPrecedentes: { bcLigneId: string; quantiteCommandee: number; prixUnitaireHt: number }[];
+  };
 }
 
 export interface ReceptionLigne {
@@ -391,6 +399,8 @@ export interface Quarantaine {
   decideLe?: string;
   decisionMotif?: string;
   rebutApprouvePar?: string;
+  lotParentId?: string;
+  quantiteInitiale?: number;
 }
 
 export interface RetourFournisseur {
@@ -406,6 +416,7 @@ export interface RetourFournisseur {
   avoirId?: string;
   creeLe: string;
   expedieLe?: string;
+  reprisALaLivraison?: boolean;
 }
 
 export interface DistributionLigne {

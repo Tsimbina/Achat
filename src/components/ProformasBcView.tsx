@@ -1,20 +1,24 @@
 import React, { useState } from 'react';
-import { Sparkles, Printer, Send, Check, X, Mail } from 'lucide-react';
+import { Sparkles, Printer, Send, Check, X, Mail, FileEdit, FileUp, Plus, Trash2 } from 'lucide-react';
 import { ProcurementState, Utilisateur } from '../domain/types';
 import {
   annulerReliquatOuBc,
   calculerScoresProformas,
+  creerAvenantBonCommande,
   creerBonCommandeDepuisProforma,
   creerProforma,
   deciderBonCommande,
   formatAr,
   formatDateFr,
+  getQuantiteDisponiblePourProformaDaLigne,
   marquerBcEnvoye,
   selectionnerProforma,
   soumettreBonCommande,
 } from '../domain/engine';
+import type { ProformaDraftLine } from '../domain/proformaImport';
 import { StatusLabel } from './StatusText';
 import { postIaJson } from '../services/iaClient';
+import { ProformaPdfImportPanel } from './ProformaPdfImportPanel';
 import type { EmailComposePrefill } from './EmailsGmailView';
 
 interface Props {
@@ -34,6 +38,7 @@ export const ProformasBcView: React.FC<Props> = ({
 }) => {
   const [subTab, setSubTab] = useState<'proformas' | 'bc'>('proformas');
   const [showNewPf, setShowNewPf] = useState(false);
+  const [showImportPdf, setShowImportPdf] = useState(false);
 
   const activeFournisseurs = state.fournisseurs.filter((f) => f.statut === 'ACTIF');
   const [pfFrnId, setPfFrnId] = useState(activeFournisseurs[0]?.id || 'FRN-A');
@@ -41,23 +46,72 @@ export const ProformasBcView: React.FC<Props> = ({
     ? pfFrnId
     : activeFournisseurs[0]?.id || '';
 
-  const [pfDaId, setPfDaId] = useState(
-    state.demandesAchat.find((d) => ['APPROUVEE', 'EN_TRAITEMENT'].includes(d.statut))?.id || ''
-  );
-  const effectivePfDaId = state.demandesAchat.some((d) => d.id === pfDaId) ? pfDaId : '';
+  const eligibleDas = state.demandesAchat.filter((d) => ['APPROUVEE', 'EN_TRAITEMENT'].includes(d.statut));
+  const defaultDa = eligibleDas.find((d) => d.statut === 'APPROUVEE') || eligibleDas[0];
+  const [pfDaId, setPfDaId] = useState(defaultDa?.id || '');
+  const effectivePfDaId = eligibleDas.some((d) => d.id === pfDaId) ? pfDaId : '';
+  const selectedPfDa = eligibleDas.find((d) => d.id === effectivePfDaId);
 
-  const [pfSku, setPfSku] = useState(state.articles[0]?.sku || 'ART-001');
-  const [pfQty, setPfQty] = useState(50);
-  const [pfPrix, setPfPrix] = useState(10000);
+  const buildLinesFromDa = (daId: string): ProformaDraftLine[] => {
+    const daObj = eligibleDas.find((d) => d.id === daId);
+    if (!daObj) {
+      return [
+        {
+          sku: state.articles[0]?.sku || 'ART-001',
+          quantite: 10,
+          prixUnitaireHt: state.articles[0]?.dernierPrixHt || 10000,
+        },
+      ];
+    }
+    const openLines = daObj.lignes
+      .map((dl) => {
+        const disp = getQuantiteDisponiblePourProformaDaLigne(state, daObj.id, dl.id);
+        const art = state.articles.find((a) => a.sku === dl.sku);
+        return {
+          sku: dl.sku,
+          quantite: disp > 0 ? disp : Math.max(1, dl.quantiteAAcheter - dl.quantiteAnnulee),
+          prixUnitaireHt: art?.dernierPrixHt || dl.prixEstimeHt || 10000,
+          disp,
+        };
+      })
+      .filter((x) => x.disp > 0);
+    if (openLines.length > 0) {
+      return openLines.map(({ sku, quantite, prixUnitaireHt }) => ({ sku, quantite, prixUnitaireHt }));
+    }
+    const first = daObj.lignes[0];
+    if (first) {
+      return [
+        {
+          sku: first.sku,
+          quantite: Math.max(1, first.quantiteAAcheter),
+          prixUnitaireHt: first.prixEstimeHt || 10000,
+        },
+      ];
+    }
+    return [{ sku: state.articles[0]?.sku || 'ART-001', quantite: 10, prixUnitaireHt: 10000 }];
+  };
+
+  const [pfLignes, setPfLignes] = useState<ProformaDraftLine[]>(() => buildLinesFromDa(defaultDa?.id || ''));
   const [pfDelai, setPfDelai] = useState(7);
-  const [pfValidite, setPfValidite] = useState('2027-02-15');
+  const [pfValidite, setPfValidite] = useState(() =>
+    new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10)
+  );
   const [pfNumFrn, setPfNumFrn] = useState('');
+  const [pfSource, setPfSource] = useState<'SAISIE' | 'IA'>('SAISIE');
+  const [pfAttachmentName, setPfAttachmentName] = useState<string | undefined>(undefined);
 
   const [selectedForCompare, setSelectedForCompare] = useState<string[]>([]);
   const [justifSelection, setJustifSelection] = useState('');
   const [iaSynthese, setIaSynthese] = useState<string | null>(null);
   const [iaLoading, setIaLoading] = useState(false);
   const [bcMotif, setBcMotif] = useState<Record<string, string>>({});
+  const [avenantOpenId, setAvenantOpenId] = useState<string | null>(null);
+  const [avenantDraft, setAvenantDraft] = useState<{
+    delai: number;
+    lieu: string;
+    motif: string;
+    lignes: Record<string, { qte: number; pu: number }>;
+  } | null>(null);
 
   const canSeePrices = !currentUser.roles.every((r) => r === 'DEMANDEUR');
   if (!canSeePrices) {
@@ -85,12 +139,21 @@ export const ProformasBcView: React.FC<Props> = ({
         numeroFournisseur: pfNumFrn,
         dateValidite: pfValidite,
         delaiLivraisonJours: pfDelai,
-        lignes: [{ sku: pfSku, quantite: pfQty, prixUnitaireHt: pfPrix }],
+        lignes: pfLignes,
         daIds: effectivePfDaId ? [effectivePfDaId] : [],
         utilisateurId: currentUser.id,
+        source: pfSource,
+        pieceJointeNom: pfAttachmentName,
       });
-      onStateChange(res.state, `Pro-forma ${res.proforma.numero} enregistré et verrouillé (RG-PF-03).`);
+      onStateChange(
+        res.state,
+        `Pro-forma ${res.proforma.numero} enregistré et verrouillé (${pfSource === 'IA' ? 'import PDF IA' : 'RG-PF-03'}).`
+      );
       setShowNewPf(false);
+      setShowImportPdf(false);
+      setPfSource('SAISIE');
+      setPfAttachmentName(undefined);
+      setPfNumFrn('');
       setSelectedForCompare((prev) => [...prev, res.proforma.id]);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Erreur création pro-forma.');
@@ -168,26 +231,80 @@ export const ProformasBcView: React.FC<Props> = ({
 
       {subTab === 'proformas' ? (
         <div className="space-y-6">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowNewPf((v) => !v)}
+              onClick={() => {
+                setShowImportPdf((v) => !v);
+                if (showImportPdf) {
+                  setPfSource('SAISIE');
+                  setPfAttachmentName(undefined);
+                }
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg whitespace-nowrap border ${
+                showImportPdf
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <FileUp className="w-4 h-4" aria-hidden="true" />
+              <span>{showImportPdf ? 'Fermer l’import PDF' : 'Importer un pro-forma PDF (IA)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowNewPf((v) => !v);
+                if (!showNewPf) {
+                  setPfSource('SAISIE');
+                  setPfAttachmentName(undefined);
+                }
+              }}
               className="px-4 py-2 text-sm font-medium bg-teal-700 hover:bg-teal-800 text-white rounded-lg whitespace-nowrap"
             >
-              {showNewPf ? 'Fermer' : 'Saisir un pro-forma'}
+              {showNewPf ? 'Fermer la saisie' : 'Saisir un pro-forma'}
             </button>
           </div>
 
+          {showImportPdf && (
+            <ProformaPdfImportPanel
+              state={state}
+              onError={onError}
+              onExtracted={({ draft, fileName }) => {
+                if (draft.fournisseurId) setPfFrnId(draft.fournisseurId);
+                setPfDaId(draft.daId);
+                setPfNumFrn(draft.numeroFournisseur);
+                setPfValidite(draft.dateValidite);
+                setPfDelai(draft.delaiLivraisonJours);
+                setPfLignes(draft.lignes);
+                setPfSource('IA');
+                setPfAttachmentName(fileName);
+                setShowNewPf(true);
+              }}
+            />
+          )}
+
           {showNewPf && (
-            <form onSubmit={handleCreatePf} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-              <h2 className="text-base font-semibold text-slate-900">Nouveau pro-forma fournisseur</h2>
+            <form onSubmit={handleCreatePf} className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-semibold text-slate-900">
+                  {pfSource === 'IA'
+                    ? `Validation du pro-forma importé (${pfAttachmentName || 'PDF'})`
+                    : 'Nouveau pro-forma fournisseur'}
+                </h2>
+                {pfSource === 'IA' && (
+                  <span className="px-2.5 py-1 text-[11px] font-medium bg-teal-50 text-teal-800 border border-teal-200 rounded">
+                    Pré-rempli par IA · Modifiable avant verrouillage
+                  </span>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-medium text-slate-700 mb-1">Fournisseur</label>
                   <select
-                    value={pfFrnId}
+                    value={effectivePfFrnId}
                     onChange={(e) => setPfFrnId(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     {state.fournisseurs
                       .filter((f) => f.statut === 'ACTIF')
@@ -198,22 +315,28 @@ export const ProformasBcView: React.FC<Props> = ({
                       ))}
                   </select>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-medium text-slate-700 mb-1">DA liée (optionnel)</label>
                   <select
-                    value={pfDaId}
-                    onChange={(e) => setPfDaId(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    value={effectivePfDaId}
+                    onChange={(e) => {
+                      const nextDaId = e.target.value;
+                      setPfDaId(nextDaId);
+                      if (nextDaId) {
+                        setPfLignes(buildLinesFromDa(nextDaId));
+                      }
+                    }}
+                    className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="">Aucune DA</option>
-                    {state.demandesAchat.map((d) => (
+                    {eligibleDas.map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.numero} ({d.statut})
                       </option>
                     ))}
                   </select>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-medium text-slate-700 mb-1">N° devis fournisseur</label>
                   <input
                     type="text"
@@ -221,40 +344,6 @@ export const ProformasBcView: React.FC<Props> = ({
                     value={pfNumFrn}
                     onChange={(e) => setPfNumFrn(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Article</label>
-                  <select
-                    value={pfSku}
-                    onChange={(e) => setPfSku(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    {state.articles.map((a) => (
-                      <option key={a.sku} value={a.sku}>
-                        {a.sku} — {a.libelle}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Quantité</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={pfQty}
-                    onChange={(e) => setPfQty(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Prix unitaire HT (Ar)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={pfPrix}
-                    onChange={(e) => setPfPrix(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                   />
                 </div>
                 <div>
@@ -277,7 +366,129 @@ export const ProformasBcView: React.FC<Props> = ({
                   />
                 </div>
               </div>
-              <div className="flex justify-end">
+
+              <div className="space-y-2 border-t border-slate-100 pt-4">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold text-slate-800">
+                    Lignes du pro-forma ({pfLignes.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPfLignes((prev) => [
+                        ...prev,
+                        {
+                          sku: state.articles[0]?.sku || 'ART-001',
+                          quantite: 1,
+                          prixUnitaireHt: state.articles[0]?.dernierPrixHt || 10000,
+                        },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 border border-teal-300 rounded-lg hover:bg-teal-50"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Ajouter une ligne</span>
+                  </button>
+                </div>
+
+                {pfLignes.map((ligne, idx) => {
+                  const dal = selectedPfDa?.lignes.find(
+                    (dl) => dl.sku === ligne.sku && dl.quantiteAAcheter - dl.quantiteAnnulee > 0
+                  );
+                  const reste =
+                    selectedPfDa && dal
+                      ? getQuantiteDisponiblePourProformaDaLigne(state, selectedPfDa.id, dal.id)
+                      : null;
+
+                  return (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end bg-slate-50/70 p-3 rounded-lg border border-slate-200"
+                    >
+                      <div className="sm:col-span-5 min-w-0">
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">Article</label>
+                        <select
+                          value={ligne.sku}
+                          onChange={(e) => {
+                            const nextSku = e.target.value;
+                            const art = state.articles.find((a) => a.sku === nextSku);
+                            setPfLignes((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? {
+                                      ...item,
+                                      sku: nextSku,
+                                      prixUnitaireHt: art?.dernierPrixHt || item.prixUnitaireHt,
+                                    }
+                                  : item
+                              )
+                            );
+                          }}
+                          className="w-full min-w-0 max-w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                        >
+                          {state.articles.map((a) => (
+                            <option key={a.sku} value={a.sku}>
+                              {a.sku} — {a.libelle}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-3 min-w-0">
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                          Quantité{reste !== null ? ` (Max DA : ${reste})` : ''}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={ligne.quantite}
+                          onChange={(e) => {
+                            const q = Number(e.target.value);
+                            setPfLignes((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, quantite: q } : item))
+                            );
+                          }}
+                          className="w-full px-2.5 py-1.5 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                        />
+                      </div>
+                      <div className="sm:col-span-3 min-w-0">
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                          Prix unitaire HT (Ar)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={ligne.prixUnitaireHt}
+                          onChange={(e) => {
+                            const pu = Number(e.target.value);
+                            setPfLignes((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, prixUnitaireHt: pu } : item))
+                            );
+                          }}
+                          className="w-full px-2.5 py-1.5 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                        />
+                      </div>
+                      <div className="sm:col-span-1 flex justify-end">
+                        {pfLignes.length > 1 && (
+                          <button
+                            type="button"
+                            aria-label={`Supprimer ligne ${idx + 1}`}
+                            onClick={() => setPfLignes((prev) => prev.filter((_, i) => i !== idx))}
+                            className="p-2 text-rose-600 hover:bg-rose-50 rounded-lg"
+                          >
+                            <Trash2 className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                <p className="text-xs font-mono text-slate-700">
+                  Total HT calculé :{' '}
+                  {formatAr(pfLignes.reduce((s, l) => s + Math.round(l.quantite * l.prixUnitaireHt), 0))}
+                </p>
                 <button
                   type="submit"
                   className="px-4 py-2 text-sm font-medium bg-teal-700 hover:bg-teal-800 text-white rounded-lg"
@@ -403,7 +614,12 @@ export const ProformasBcView: React.FC<Props> = ({
                           />
                         </td>
                         <td className="py-3 px-3 font-mono text-xs font-semibold text-slate-900">
-                          {pf.numero}
+                          <div>{pf.numero}</div>
+                          {pf.source === 'IA' && (
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-sans font-medium bg-teal-50 text-teal-800 border border-teal-200 rounded">
+                              PDF IA{pf.pieceJointeNom ? ` · ${pf.pieceJointeNom}` : ''}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-3 text-slate-700">{frn?.raisonSociale}</td>
                         <td className="py-3 px-3 font-mono text-xs text-slate-600 tabular-nums">
@@ -417,24 +633,42 @@ export const ProformasBcView: React.FC<Props> = ({
                         </td>
                         <td className="py-3 pl-3 text-right">
                           {pf.statut === 'RETENU' ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                try {
-                                  const res = creerBonCommandeDepuisProforma(state, {
-                                    proformaId: pf.id,
-                                    utilisateurId: currentUser.id,
-                                  });
-                                  onStateChange(res.state, `Bon de commande ${res.bc.numero} créé.`);
-                                  setSubTab('bc');
-                                } catch (err) {
-                                  onError(err instanceof Error ? err.message : 'Erreur création BC.');
-                                }
-                              }}
-                              className="px-3 py-1.5 text-xs font-medium bg-teal-700 hover:bg-teal-800 text-white rounded-lg whitespace-nowrap"
-                            >
-                              Créer le BC
-                            </button>
+                            (() => {
+                              const bcActif = state.bonsCommande.find(
+                                (b) => b.proformaId === pf.id && !['ANNULE', 'REJETE'].includes(b.statut)
+                              );
+                              if (bcActif) {
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSubTab('bc')}
+                                    className="text-xs font-mono font-medium text-slate-700 hover:text-teal-700 hover:underline whitespace-nowrap"
+                                  >
+                                    BC créé : {bcActif.numero}
+                                  </button>
+                                );
+                              }
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    try {
+                                      const res = creerBonCommandeDepuisProforma(state, {
+                                        proformaId: pf.id,
+                                        utilisateurId: currentUser.id,
+                                      });
+                                      onStateChange(res.state, `Bon de commande ${res.bc.numero} créé.`);
+                                      setSubTab('bc');
+                                    } catch (err) {
+                                      onError(err instanceof Error ? err.message : 'Erreur création BC.');
+                                    }
+                                  }}
+                                  className="px-3 py-1.5 text-xs font-medium bg-teal-700 hover:bg-teal-800 text-white rounded-lg whitespace-nowrap"
+                                >
+                                  Créer le BC
+                                </button>
+                              );
+                            })()
                           ) : pf.statut === 'RECU' ? (
                             <button
                               type="button"
@@ -510,26 +744,220 @@ export const ProformasBcView: React.FC<Props> = ({
                   </table>
                 </div>
 
+                {bc.avenants.length > 0 && (
+                  <div className="border-t border-slate-100 pt-3 space-y-1 text-xs text-slate-600">
+                    <p className="font-semibold text-slate-700">
+                      Historique des avenants ({bc.avenants.length}) · v{bc.version}
+                    </p>
+                    {bc.avenants.map((av, idx) => (
+                      <div key={idx} className="font-mono text-[11px]">
+                        v{av.version} ({formatDateFr(av.date)}) — {av.motif}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {avenantOpenId === bc.id && avenantDraft && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      try {
+                        const r = creerAvenantBonCommande(state, {
+                          bcId: bc.id,
+                          lignes: bc.lignes.map((l) => ({
+                            bcLigneId: l.id,
+                            quantiteCommandee: avenantDraft.lignes[l.id]?.qte ?? l.quantiteCommandee,
+                            prixUnitaireHt: avenantDraft.lignes[l.id]?.pu ?? l.prixUnitaireHt,
+                          })),
+                          delaiLivraisonJours: avenantDraft.delai,
+                          lieuLivraison: avenantDraft.lieu,
+                          motif: avenantDraft.motif,
+                          utilisateurId: currentUser.id,
+                          version: bc.version,
+                        });
+                        setAvenantOpenId(null);
+                        setAvenantDraft(null);
+                        onStateChange(
+                          r.state,
+                          r.revalidationRequise
+                            ? `Avenant enregistré sur ${bc.numero} : revalidation soumise (montant en hausse).`
+                            : `Avenant enregistré sur ${bc.numero} (v${r.bc.version}).`
+                        );
+                      } catch (err) {
+                        onError(err instanceof Error ? err.message : 'Erreur avenant BC.');
+                      }
+                    }}
+                    className="border border-slate-200 bg-slate-50 rounded-lg p-4 space-y-3 no-print"
+                  >
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-semibold text-slate-900">
+                        Émettre un avenant sur {bc.numero} (BC-05)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAvenantOpenId(null);
+                          setAvenantDraft(null);
+                        }}
+                        className="text-xs text-slate-500 hover:underline"
+                      >
+                        Fermer
+                      </button>
+                    </div>
+                    <div className="space-y-2">
+                      {bc.lignes.map((l) => {
+                        const minQte = Math.max(1, l.quantiteAccepteeCumulee + l.quantiteAnnulee);
+                        const cur = avenantDraft.lignes[l.id] || { qte: l.quantiteCommandee, pu: l.prixUnitaireHt };
+                        return (
+                          <div key={l.id} className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center text-xs">
+                            <span className="font-mono font-semibold text-slate-800">{l.sku}</span>
+                            <div>
+                              <label className="block text-[11px] text-slate-600 mb-0.5">
+                                Quantité (min {minQte})
+                              </label>
+                              <input
+                                type="number"
+                                min={minQte}
+                                value={cur.qte}
+                                onChange={(e) =>
+                                  setAvenantDraft((d) =>
+                                    d
+                                      ? {
+                                          ...d,
+                                          lignes: {
+                                            ...d.lignes,
+                                            [l.id]: { ...cur, qte: Number(e.target.value) },
+                                          },
+                                        }
+                                      : d
+                                  )
+                                }
+                                className="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-600 mb-0.5">PU HT (Ar)</label>
+                              <input
+                                type="number"
+                                min={1}
+                                value={cur.pu}
+                                onChange={(e) =>
+                                  setAvenantDraft((d) =>
+                                    d
+                                      ? {
+                                          ...d,
+                                          lignes: {
+                                            ...d.lignes,
+                                            [l.id]: { ...cur, pu: Number(e.target.value) },
+                                          },
+                                        }
+                                      : d
+                                  )
+                                }
+                                className="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                      <div>
+                        <label className="block text-[11px] text-slate-600 mb-0.5">Délai (jours)</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={avenantDraft.delai}
+                          onChange={(e) =>
+                            setAvenantDraft((d) => (d ? { ...d, delai: Number(e.target.value) } : d))
+                          }
+                          className="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-600 mb-0.5">Lieu de livraison</label>
+                        <input
+                          type="text"
+                          value={avenantDraft.lieu}
+                          onChange={(e) =>
+                            setAvenantDraft((d) => (d ? { ...d, lieu: e.target.value } : d))
+                          }
+                          className="w-full px-2 py-1 border border-slate-300 rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-600 mb-0.5">Motif avenant (obligatoire)</label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Ex. Ajustement tarifaire / délai"
+                          value={avenantDraft.motif}
+                          onChange={(e) =>
+                            setAvenantDraft((d) => (d ? { ...d, motif: e.target.value } : d))
+                          }
+                          className="w-full px-2 py-1 border border-slate-300 rounded bg-white"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg"
+                      >
+                        Valider l’avenant
+                      </button>
+                    </div>
+                  </form>
+                )}
+
                 <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3 no-print">
                   {bc.statut === 'BROUILLON' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        try {
-                          const r = soumettreBonCommande(state, {
-                            bcId: bc.id,
-                            utilisateurId: currentUser.id,
-                            version: bc.version,
-                          });
-                          onStateChange(r.state, `${bc.numero} soumis pour approbation.`);
-                        } catch (err) {
-                          onError(err instanceof Error ? err.message : 'Erreur soumission BC.');
-                        }
-                      }}
-                      className="px-3 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-lg hover:bg-teal-800"
-                    >
-                      Soumettre le BC
-                    </button>
+                    <>
+                      <input
+                        type="text"
+                        aria-label={`Motif annulation ${bc.numero}`}
+                        placeholder="Motif annulation (obligatoire)"
+                        value={bcMotif[bc.id] || ''}
+                        onChange={(e) => setBcMotif((m) => ({ ...m, [bc.id]: e.target.value }))}
+                        className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            const r = annulerReliquatOuBc(state, {
+                              bcId: bc.id,
+                              utilisateurId: currentUser.id,
+                              motif: bcMotif[bc.id] || '',
+                            });
+                            onStateChange(r.state, `${bc.numero} annulé.`);
+                          } catch (err) {
+                            onError(err instanceof Error ? err.message : 'Annulation impossible.');
+                          }
+                        }}
+                        className="px-3 py-1.5 text-xs font-medium text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-50"
+                      >
+                        Annuler le BC
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            const r = soumettreBonCommande(state, {
+                              bcId: bc.id,
+                              utilisateurId: currentUser.id,
+                              version: bc.version,
+                            });
+                            onStateChange(r.state, `${bc.numero} soumis pour approbation.`);
+                          } catch (err) {
+                            onError(err instanceof Error ? err.message : 'Erreur soumission BC.');
+                          }
+                        }}
+                        className="px-3 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-lg hover:bg-teal-800"
+                      >
+                        Soumettre le BC
+                      </button>
+                    </>
                   )}
 
                   {bc.statut === 'SOUMIS' && etapeAtt && (
@@ -537,11 +965,31 @@ export const ProformasBcView: React.FC<Props> = ({
                       <input
                         type="text"
                         aria-label={`Motif décision ${bc.numero}`}
-                        placeholder="Motif (si rejet)"
+                        placeholder="Motif (rejet, annulation ou 2e étape ADMIN)"
                         value={bcMotif[bc.id] || ''}
                         onChange={(e) => setBcMotif((m) => ({ ...m, [bc.id]: e.target.value }))}
                         className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
                       />
+                      {!bc.avenantEnAttente && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            try {
+                              const r = annulerReliquatOuBc(state, {
+                                bcId: bc.id,
+                                utilisateurId: currentUser.id,
+                                motif: bcMotif[bc.id] || '',
+                              });
+                              onStateChange(r.state, `${bc.numero} annulé.`);
+                            } catch (err) {
+                              onError(err instanceof Error ? err.message : 'Annulation impossible.');
+                            }
+                          }}
+                          className="px-3 py-1.5 text-xs font-medium text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-50"
+                        >
+                          Annuler le BC
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -629,11 +1077,37 @@ export const ProformasBcView: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          setAvenantOpenId(bc.id);
+                          setAvenantDraft({
+                            delai: bc.delaiLivraisonJours,
+                            lieu: bc.lieuLivraison,
+                            motif: '',
+                            lignes: Object.fromEntries(
+                              bc.lignes.map((l) => [l.id, { qte: l.quantiteCommandee, pu: l.prixUnitaireHt }])
+                            ),
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50"
+                      >
+                        <FileEdit className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Émettre un avenant</span>
+                      </button>
+                      <input
+                        type="text"
+                        aria-label={`Motif annulation ${bc.numero}`}
+                        placeholder="Motif annulation / reliquat"
+                        value={bcMotif[bc.id] || ''}
+                        onChange={(e) => setBcMotif((m) => ({ ...m, [bc.id]: e.target.value }))}
+                        className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
                           try {
                             const r = annulerReliquatOuBc(state, {
                               bcId: bc.id,
                               utilisateurId: currentUser.id,
-                              motif: bcMotif[bc.id] || 'Clôture du reliquat par Achat',
+                              motif: bcMotif[bc.id] || '',
                             });
                             onStateChange(r.state, `${bc.numero} mis à jour (${r.bc.statut}).`);
                           } catch (err) {

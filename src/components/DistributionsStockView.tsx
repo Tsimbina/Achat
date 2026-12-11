@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ProcurementState, Utilisateur } from '../domain/types';
 import {
   accuserReceptionDistribution,
@@ -7,9 +7,11 @@ import {
   creerDistributionDirecte,
   formatAr,
   formatDateFr,
+  getArticlesAutorises,
   ouvrirInventaire,
   saisirComptageInventaire,
   servirDistribution,
+  utilisateurPeutToutDemander,
 } from '../domain/engine';
 import {
   canApproveDistribution,
@@ -35,16 +37,27 @@ export const DistributionsStockView: React.FC<Props> = ({
 }) => {
   const [subTab, setSubTab] = useState<'distributions' | 'stock' | 'inventaires'>('distributions');
 
+  const canRequestAllProducts = utilisateurPeutToutDemander(state, currentUser);
+  const bdDeptId = currentUser.departementId || 'DEP-1';
+  const allowedBdArticles = getArticlesAutorises(state, currentUser.id, bdDeptId, 'DEPARTEMENT');
+
   // Distribution directe
-  const [bdSku, setBdSku] = useState(state.articles[0]?.sku || 'ART-001');
+  const [bdSku, setBdSku] = useState(allowedBdArticles[0]?.sku || state.articles[0]?.sku || 'ART-001');
   const [bdQty, setBdQty] = useState(5);
   const [bdDest, setBdDest] = useState(currentUser.nom);
   const [serviceInputs, setServiceInputs] = useState<Record<string, number>>({});
   const [accuseNames, setAccuseNames] = useState<Record<string, string>>({});
 
+  useEffect(() => {
+    if (allowedBdArticles.length > 0 && !allowedBdArticles.some((a) => a.sku === bdSku)) {
+      setBdSku(allowedBdArticles[0].sku);
+    }
+  }, [currentUser.id, bdDeptId, state.articles]);
+
   // Inventaire
   const [invType, setInvType] = useState<'COMPLET' | 'PARTIEL' | 'OUVERTURE'>('COMPLET');
   const [comptages, setComptages] = useState<Record<string, { qte: number; prix?: number; motif?: string }>>({});
+  const [invMotif, setInvMotif] = useState<Record<string, string>>({});
 
   const canSeePrices = !currentUser.roles.every((r) => r === 'DEMANDEUR');
   const allowedSubTabs = getAllowedStockSubTabs(state, currentUser);
@@ -115,27 +128,37 @@ export const DistributionsStockView: React.FC<Props> = ({
             }}
             className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
           >
-            <h2 className="text-base font-semibold text-slate-900">Nouvelle demande de distribution directe</h2>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Nouvelle demande de distribution directe</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {canRequestAllProducts
+                  ? `Département Achats / Admin : accès à tous les produits (${allowedBdArticles.length}).`
+                  : `Catalogue limité au département ${bdDeptId} (${allowedBdArticles.length} articles).`}
+              </p>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end">
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Article</label>
                 <select
                   value={bdSku}
                   onChange={(e) => setBdSku(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  className="w-full min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 >
-                  {state.articles.map((a) => (
+                  {allowedBdArticles.map((a) => (
                     <option key={a.sku} value={a.sku}>
                       {a.sku} — {a.libelle} (Dispo : {state.stock[a.sku]?.disponible ?? 0})
                     </option>
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Quantité</label>
+              <div className="min-w-0">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Quantité (Dispo : {state.stock[bdSku]?.disponible ?? 0})
+                </label>
                 <input
                   type="number"
                   min={1}
+                  max={Math.max(1, state.stock[bdSku]?.disponible ?? 0)}
                   value={bdQty}
                   onChange={(e) => setBdQty(Number(e.target.value))}
                   className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
@@ -402,13 +425,13 @@ export const DistributionsStockView: React.FC<Props> = ({
       {effectiveSubTab === 'inventaires' && (
         <div className="space-y-6">
           <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-wrap items-end justify-between gap-4">
-            <div className="flex items-end gap-4">
-              <div>
+            <div className="flex flex-wrap items-end gap-4 w-full sm:w-auto min-w-0">
+              <div className="w-full sm:w-auto min-w-0">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Type d’inventaire</label>
                 <select
                   value={invType}
                   onChange={(e) => setInvType(e.target.value as 'COMPLET' | 'PARTIEL' | 'OUVERTURE')}
-                  className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  className="w-full sm:w-auto min-w-0 max-w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="COMPLET">Inventaire complet</option>
                   <option value="PARTIEL">Inventaire partiel</option>
@@ -514,7 +537,7 @@ export const DistributionsStockView: React.FC<Props> = ({
                 </table>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
                 {inv.statut === 'EN_COURS' && (
                   <button
                     type="button"
@@ -541,23 +564,33 @@ export const DistributionsStockView: React.FC<Props> = ({
                 )}
 
                 {inv.statut === 'RAPPROCHE' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      try {
-                        const r = approuverEtCloturerInventaire(state, {
-                          inventaireId: inv.id,
-                          approbateurId: currentUser.id,
-                        });
-                        onStateChange(r.state, `Inventaire ${inv.numero} approuvé et clôturé.`);
-                      } catch (err) {
-                        onError(err instanceof Error ? err.message : 'Approbation inventaire refusée.');
-                      }
-                    }}
-                    className="px-3 py-1.5 text-xs font-medium bg-emerald-700 text-white rounded-lg"
-                  >
-                    Approuver et ajuster le stock
-                  </button>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <input
+                      type="text"
+                      placeholder="Motif (obligatoire si ADMIN approuve son comptage)"
+                      value={invMotif[inv.id] || ''}
+                      onChange={(e) => setInvMotif((p) => ({ ...p, [inv.id]: e.target.value }))}
+                      className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg min-w-[240px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          const r = approuverEtCloturerInventaire(state, {
+                            inventaireId: inv.id,
+                            approbateurId: currentUser.id,
+                            motif: invMotif[inv.id],
+                          });
+                          onStateChange(r.state, `Inventaire ${inv.numero} approuvé et clôturé.`);
+                        } catch (err) {
+                          onError(err instanceof Error ? err.message : 'Approbation inventaire refusée.');
+                        }
+                      }}
+                      className="px-3 py-1.5 text-xs font-medium bg-emerald-700 text-white rounded-lg"
+                    >
+                      Approuver et ajuster le stock
+                    </button>
+                  </div>
                 )}
               </div>
             </div>

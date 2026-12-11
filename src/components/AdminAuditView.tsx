@@ -5,6 +5,7 @@ import {
   appendAudit,
   calculerBudgetRestant,
   cloneState,
+  creerDelegation,
   formatAr,
   formatDateFr,
   hasAnyRole,
@@ -31,6 +32,7 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
   const [newUnite, setNewUnite] = useState('Unité');
   const [newMin, setNewMin] = useState(5);
   const [newMax, setNewMax] = useState(50);
+  const [newDeptScope, setNewDeptScope] = useState('DEP-1');
 
   // Nouveau fournisseur
   const [newFrnCode, setNewFrnCode] = useState('');
@@ -42,8 +44,8 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
   const [delDelegantId, setDelDelegantId] = useState(state.utilisateurs[1]?.id || 'u-chef-dep1');
   const [delDelegataireId, setDelDelegataireId] = useState(state.utilisateurs[2]?.id || 'u-achat');
   const [delRole, setDelRole] = useState<RoleCode>('CHEF_SERVICE');
-  const [delDebut, setDelDebut] = useState('2026-12-01');
-  const [delFin, setDelFin] = useState('2026-12-31');
+  const [delDebut, setDelDebut] = useState(() => new Date().toISOString().slice(0, 10));
+  const [delFin, setDelFin] = useState(() => new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10));
 
   // Paramètres
   const [seuilS1, setSeuilS1] = useState(state.parametres.seuilS1);
@@ -75,6 +77,12 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
       if (next.articles.some((a) => a.sku === skuClean)) {
         throw new Error(`Le SKU ${skuClean} existe déjà (RG-REF-01 : identifiant immuable).`);
       }
+      const departementsAutorises =
+        newDeptScope === 'ACHAT_ONLY'
+          ? []
+          : newDeptScope === 'ALL_DEPTS'
+            ? next.departements.filter((d) => d.id !== 'DEP-STOCK').map((d) => d.id)
+            : [newDeptScope];
       const art: Article = {
         sku: skuClean,
         libelle: newLibelle.trim(),
@@ -86,6 +94,7 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
         seuilMinimum: newMin,
         seuilMaximum: newMax,
         actif: true,
+        departementsAutorises,
       };
       next.articles.push(art);
       next.stock[skuClean] = {
@@ -184,34 +193,17 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
   const handleCreateDelegation = (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const next = cloneState(state);
-      const roleUtilise = hasAnyRole(next, currentUser.id, ['ADMIN', 'CHEF_SERVICE']);
-      if (delDelegantId === delDelegataireId) {
-        throw new Error('Délégant et délégataire doivent être distincts.');
-      }
-      const delegant = next.utilisateurs.find((u) => u.id === delDelegantId);
-      const id = `DEL-${Date.now().toString(36)}`;
-      next.delegations.unshift({
-        id,
+      const delegant = state.utilisateurs.find((u) => u.id === delDelegantId);
+      const res = creerDelegation(state, {
         delegantId: delDelegantId,
         delegataireId: delDelegataireId,
         role: delRole,
         departementId: delegant?.departementId ?? undefined,
         dateDebut: delDebut,
         dateFin: delFin,
-        revoquee: false,
+        auteurId: currentUser.id,
       });
-      appendAudit(next, {
-        utilisateurId: currentUser.id,
-        roleUtilise,
-        source: 'INTERFACE',
-        action: 'CREATION_DELEGATION',
-        entite: 'DELEGATION',
-        numero: id,
-        valeurApres: { delDelegantId, delDelegataireId, delRole, delDebut, delFin },
-        operationId: `op-del-${Date.now()}`,
-      });
-      onStateChange(next, 'Délégation de pouvoir enregistrée.');
+      onStateChange(res.state, 'Délégation de pouvoir enregistrée.');
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Erreur création délégation.');
     }
@@ -303,16 +295,24 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
                   <tr className="border-b border-slate-200 text-xs text-slate-500">
                     <th className="py-2 pr-4 font-medium">SKU</th>
                     <th className="py-2 px-3 font-medium">Libellé</th>
+                    <th className="py-2 px-3 font-medium">Département autorisé</th>
                     <th className="py-2 px-3 font-medium">Unité &amp; Conversions</th>
                     <th className="py-2 px-3 font-medium text-right">Seuils Min / Max</th>
                     <th className="py-2 pl-3 font-medium">Statut</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {state.articles.map((a) => (
+                  {state.articles.map((a) => {
+                    const scopeLabel = !a.departementsAutorises || a.departementsAutorises.length === 0
+                      ? 'Achats uniquement'
+                      : a.departementsAutorises
+                          .map((id) => state.departements.find((d) => d.id === id)?.code || id)
+                          .join(', ');
+                    return (
                     <tr key={a.sku} className="hover:bg-slate-50">
                       <td className="py-3 pr-4 font-mono text-xs font-semibold text-slate-900">{a.sku}</td>
                       <td className="py-3 px-3 text-slate-800">{a.libelle}</td>
+                      <td className="py-3 px-3 text-xs text-slate-700 font-medium">{scopeLabel}</td>
                       <td className="py-3 px-3 text-xs text-slate-600">
                         {a.uniteBase}
                         {a.conversions.length > 0 &&
@@ -325,20 +325,21 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
                         {a.actif ? 'Actif' : 'Désactivé'}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
             {isAdmin && (
-              <form onSubmit={handleAddArticle} className="border-t border-slate-100 pt-4 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+              <form onSubmit={handleAddArticle} className="border-t border-slate-100 pt-4 grid grid-cols-1 sm:grid-cols-7 gap-3 items-end">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">SKU</label>
                   <input
                     type="text"
                     value={newSku}
                     onChange={(e) => setNewSku(e.target.value)}
-                    placeholder="ART-004"
+                    placeholder="ART-018"
                     className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -348,9 +349,27 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
                     type="text"
                     value={newLibelle}
                     onChange={(e) => setNewLibelle(e.target.value)}
-                    placeholder="Classeur à levier A4"
+                    placeholder="Nouvel article métier"
                     className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
                   />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Département</label>
+                  <select
+                    value={newDeptScope}
+                    onChange={(e) => setNewDeptScope(e.target.value)}
+                    className="w-full min-w-0 max-w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    {state.departements
+                      .filter((d) => d.id !== 'DEP-STOCK' && d.id !== 'DEP-ACHAT')
+                      .map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.nom}
+                        </option>
+                      ))}
+                    <option value="ACHAT_ONLY">Achats uniquement</option>
+                    <option value="ALL_DEPTS">Tous les départements</option>
+                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Unité de base</label>
@@ -481,12 +500,12 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
                     className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-medium text-slate-700 mb-1">TVA</label>
                   <select
                     value={newFrnTva}
                     onChange={(e) => setNewFrnTva(Number(e.target.value))}
-                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    className="w-full min-w-0 max-w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                   >
                     <option value={0.2}>20 %</option>
                     <option value={0}>0 % (Exonéré)</option>
@@ -578,12 +597,12 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
           <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <h2 className="text-base font-semibold text-slate-900">Délégations temporaires (RG-APP-05)</h2>
             <form onSubmit={handleCreateDelegation} className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Délégant</label>
                 <select
                   value={delDelegantId}
                   onChange={(e) => setDelDelegantId(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                  className="w-full min-w-0 max-w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                 >
                   {state.utilisateurs.map((u) => (
                     <option key={u.id} value={u.id}>
@@ -592,12 +611,12 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
                   ))}
                 </select>
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Délégataire</label>
                 <select
                   value={delDelegataireId}
                   onChange={(e) => setDelDelegataireId(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                  className="w-full min-w-0 max-w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                 >
                   {state.utilisateurs.map((u) => (
                     <option key={u.id} value={u.id}>
@@ -606,12 +625,12 @@ export const AdminAuditView: React.FC<Props> = ({ state, currentUser, onStateCha
                   ))}
                 </select>
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Rôle délégué</label>
                 <select
                   value={delRole}
                   onChange={(e) => setDelRole(e.target.value as RoleCode)}
-                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                  className="w-full min-w-0 max-w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                 >
                   {Object.entries(ROLE_LABELS).map(([k, v]) => (
                     <option key={k} value={k}>

@@ -64,14 +64,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <div className="border-t border-slate-200 pt-6 space-y-4">
             <div className="space-y-1">
               <h3 className="text-sm font-semibold text-slate-900">
-                Accès rapide Recette (12 comptes de test métier)
+                Accès rapide Recette ({utilisateurs.length} comptes de test métier)
               </h3>
               <p className="text-xs text-slate-600">
                 Permet de tester la séparation des tâches sur les 8 rôles définis au cahier des charges.
               </p>
             </div>
 
-            <div className="space-y-3">
+            <div className="space-y-3 min-w-0">
               <label htmlFor="select-test-user" className="block text-xs font-medium text-slate-700">
                 Sélectionner un compte utilisateur
               </label>
@@ -79,7 +79,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 id="select-test-user"
                 value={selectedTestUserId}
                 onChange={(e) => setSelectedTestUserId(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+                className="w-full min-w-0 max-w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
               >
                 {utilisateurs.map((u) => (
                   <option key={u.id} value={u.id}>

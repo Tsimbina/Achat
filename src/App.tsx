@@ -49,7 +49,7 @@ import {
   type User,
 } from './services/firebaseClient';
 
-const RECETTE_STORAGE_KEY = 'approflow_recette_state_v1';
+const RECETTE_STORAGE_KEY = 'approflow_recette_state_v2';
 
 const NAV_ITEMS: { id: NavTab; label: string; Icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Tableau de bord', Icon: LayoutDashboard },
@@ -351,7 +351,7 @@ export default function App() {
                   );
                 })}
               </nav>
-              <div className="p-4 border-t border-slate-800 space-y-3">
+              <div className="p-4 border-t border-slate-800 space-y-3 min-w-0">
                 <select
                   aria-label="Compte actif mobile"
                   value={currentUser.id}
@@ -359,7 +359,7 @@ export default function App() {
                     switchActiveUser(e.target.value);
                     setMobileMenuOpen(false);
                   }}
-                  className="w-full px-2.5 py-2 text-xs bg-slate-800 text-white border border-slate-700 rounded-lg"
+                  className="w-full min-w-0 max-w-full px-2.5 py-2 text-xs bg-slate-800 text-white border border-slate-700 rounded-lg"
                 >
                   {state.utilisateurs.map((u) => (
                     <option key={u.id} value={u.id}>
@@ -384,7 +384,7 @@ export default function App() {
         )}
 
         {/* Contenu principal */}
-        <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+        <div className="flex-1 lg:pl-64 flex flex-col min-w-0 w-full overflow-x-hidden">
           <header className="sticky top-0 z-20 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
               <button
@@ -404,7 +404,7 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-3 shrink-0">
-              <div className="hidden sm:flex items-center gap-2">
+              <div className="hidden sm:flex items-center gap-2 min-w-0">
                 <label htmlFor="role-switcher" className="text-xs text-slate-500 whitespace-nowrap">
                   Compte actif :
                 </label>
@@ -412,7 +412,7 @@ export default function App() {
                   id="role-switcher"
                   value={currentUser.id}
                   onChange={(e) => switchActiveUser(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg max-w-[230px]"
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg min-w-0 max-w-[230px]"
                 >
                   {state.utilisateurs.map((u) => (
                     <option key={u.id} value={u.id}>

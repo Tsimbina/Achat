@@ -2,14 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSeedState } from './seed';
 import {
+  annulerDemandeAchat,
+  annulerReliquatOuBc,
   approuverDistributionDirecte,
   approuverEtCloturerInventaire,
   approuverRebutQuarantaine,
   calculerColorationStock,
   calculerCumpEntree,
   calculerScoresProformas,
+  contrepasserReception,
   convertirVersUniteBase,
+  creerAvenantBonCommande,
   creerBonCommandeDepuisProforma,
+  creerDelegation,
   creerDemandeAchat,
   creerDistributionDirecte,
   creerProforma,
@@ -18,10 +23,13 @@ import {
   deciderQuarantaine,
   enregistrerAvoir,
   exportFacturesCsv,
+  getArticlesAutorises,
+  getQuantiteDisponiblePourProformaDaLigne,
   modifierProforma,
   ouvrirInventaire,
   preparerPaiement,
   resoudreEcartFacture,
+  retirerDemandeAchat,
   saisirComptageInventaire,
   saisirFacture,
   selectionnerProforma,
@@ -31,6 +39,9 @@ import {
   validerPaiement,
   validerReception,
 } from './engine';
+
+const futureDate = (days = 10) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+const pastDate = (days = 5) => new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
 
 test('T-01 : Coloration stock et répartition servi/à acheter', () => {
   const ramette = calculerColorationStock(40, 50);
@@ -116,7 +127,7 @@ test('T-04, T-05 & T-21 : Approbation DA, seuils, départements, dépassement bu
     type: 'DEPARTEMENT',
     departementId: 'DEP-1',
     demandeurId: 'u-dem1',
-    dateSouhaitee: '2026-12-20',
+    dateSouhaitee: futureDate(10),
     justification: 'Achat urgent',
     lignes: [{ sku: 'ART-002', quantiteDemandee: 25, quantiteServieStock: 0, prixEstimeHt: 10000 }],
   });
@@ -139,7 +150,7 @@ test('T-04, T-05 & T-21 : Approbation DA, seuils, départements, dépassement bu
     type: 'DEPARTEMENT',
     departementId: 'DEP-1',
     demandeurId: 'u-dem1',
-    dateSouhaitee: '2026-12-20',
+    dateSouhaitee: futureDate(10),
     justification: 'Fournitures > S1',
     lignes: [{ sku: 'ART-002', quantiteDemandee: 60, quantiteServieStock: 0, prixEstimeHt: 10000 }],
   });
@@ -150,7 +161,7 @@ test('T-04, T-05 & T-21 : Approbation DA, seuils, départements, dépassement bu
   const app2 = deciderDemandeAchat(s2.state, { daId: s2.da.id, utilisateurId: 'u-chef1', decision: 'APPROUVEE', version: s2.da.version });
   assert.equal(app2.da.statut, 'APPROUVEE');
 
-  // T-05 : Dépassement budgétaire : Budget 1 500 000, Engagé 1 200 000, DA 400 000 -> reste 300 000, dépassement 100 000
+  // T-05 & A7 : Dépassement budgétaire : Budget 1 500 000, Engagé 1 200 000, DA 400 000 -> reste 300 000, dépassement 100 000
   const stBudget = createSeedState();
   stBudget.budgets[0].montantAnnuelHt = 1500000;
   stBudget.budgets[0].engage = 1200000;
@@ -159,7 +170,7 @@ test('T-04, T-05 & T-21 : Approbation DA, seuils, départements, dépassement bu
     type: 'DEPARTEMENT',
     departementId: 'DEP-1',
     demandeurId: 'u-dem1',
-    dateSouhaitee: '2026-12-20',
+    dateSouhaitee: futureDate(10),
     justification: 'Dépassement test',
     lignes: [{ sku: 'ART-002', quantiteDemandee: 40, quantiteServieStock: 0, prixEstimeHt: 10000 }],
   });
@@ -167,28 +178,65 @@ test('T-04, T-05 & T-21 : Approbation DA, seuils, départements, dépassement bu
   assert.equal(s3.da.etapes.length, 2);
   assert.equal(s3.da.etapes[1].type, 'DEPASSEMENT_BUDGET');
 
-  // Étape 1 par ADMIN
-  const step1 = deciderDemandeAchat(s3.state, { daId: s3.da.id, utilisateurId: 'u-admin', decision: 'APPROUVEE', version: s3.da.version });
-  assert.equal(step1.da.statut, 'SOUMISE');
-  // Même personne (u-admin) refusée à l'étape 2 (RG-APP-03)
+  // Étape 1 par u-achat1 ayant délégation FINANCE pour tester RG-APP-03 non-ADMIN
+  const stWithDel = creerDelegation(s3.state, {
+    delegantId: 'u-finance',
+    delegataireId: 'u-achat1',
+    role: 'FINANCE',
+    dateDebut: pastDate(1),
+    dateFin: futureDate(15),
+    auteurId: 'u-admin',
+  }).state;
+  const step1Achat = deciderDemandeAchat(stWithDel, {
+    daId: s3.da.id,
+    utilisateurId: 'u-achat1',
+    decision: 'APPROUVEE',
+    version: s3.da.version,
+  });
   assert.throws(() =>
-    deciderDemandeAchat(step1.state, {
-      daId: step1.da.id,
-      utilisateurId: 'u-admin',
+    deciderDemandeAchat(step1Achat.state, {
+      daId: step1Achat.da.id,
+      utilisateurId: 'u-achat1',
       decision: 'APPROUVEE',
-      motif: 'Urgent',
-      version: step1.da.version,
+      motif: 'Essai 2e étape non admin',
+      version: step1Achat.da.version,
     })
   );
-  // FINANCE approuve étape 2 avec motif
-  const step2 = deciderDemandeAchat(step1.state, {
-    daId: step1.da.id,
+
+  // Étape 1 par ADMIN : ADMIN refusé à l'étape 2 sans motif, accepté avec motif (A7)
+  const step1Admin = deciderDemandeAchat(s3.state, {
+    daId: s3.da.id,
+    utilisateurId: 'u-admin',
+    decision: 'APPROUVEE',
+    version: s3.da.version,
+  });
+  assert.equal(step1Admin.da.statut, 'SOUMISE');
+  assert.throws(() =>
+    deciderDemandeAchat(step1Admin.state, {
+      daId: step1Admin.da.id,
+      utilisateurId: 'u-admin',
+      decision: 'APPROUVEE',
+      version: step1Admin.da.version,
+    })
+  );
+  const step2Admin = deciderDemandeAchat(step1Admin.state, {
+    daId: step1Admin.da.id,
+    utilisateurId: 'u-admin',
+    decision: 'APPROUVEE',
+    motif: 'Dérogation urgente direction',
+    version: step1Admin.da.version,
+  });
+  assert.equal(step2Admin.da.statut, 'APPROUVEE');
+
+  // FINANCE approuve étape 2 avec motif (cas nominal)
+  const step2Fin = deciderDemandeAchat(step1Admin.state, {
+    daId: step1Admin.da.id,
     utilisateurId: 'u-finance',
     decision: 'APPROUVEE',
     motif: 'Validation dépassement exceptionnelle',
-    version: step1.da.version,
+    version: step1Admin.da.version,
   });
-  assert.equal(step2.da.statut, 'APPROUVEE');
+  assert.equal(step2Fin.da.statut, 'APPROUVEE');
 });
 
 test('T-06, T-07, T-08, T-09, T-10, T-25 : Réceptions, conversions, surplus, idempotence, quarantaine & rebut', () => {
@@ -339,7 +387,7 @@ test('T-11, T-12 & T-13 : CUMP, interdiction stock négatif, DA servie depuis le
     type: 'DEPARTEMENT',
     departementId: 'DEP-1',
     demandeurId: 'u-dem1',
-    dateSouhaitee: '2026-12-20',
+    dateSouhaitee: futureDate(10),
     justification: 'Ramettes',
     lignes: [{ sku: 'ART-001', quantiteDemandee: 50, quantiteServieStock: 40, prixEstimeHt: 18000 }],
   });
@@ -596,7 +644,7 @@ test('T-26 : Auto-validation autorisée pour ADMIN et ACHAT, refusée aux autres
     type: 'DEPARTEMENT',
     departementId: 'DEP-1',
     demandeurId: 'u-achat1',
-    dateSouhaitee: '2026-12-22',
+    dateSouhaitee: futureDate(12),
     justification: 'Réassort fournitures Achat',
     lignes: [{ sku: 'ART-002', quantiteDemandee: 20, quantiteServieStock: 0, prixEstimeHt: 10000 }],
   });
@@ -617,7 +665,7 @@ test('T-26 : Auto-validation autorisée pour ADMIN et ACHAT, refusée aux autres
     type: 'STOCK',
     departementId: 'DEP-STOCK',
     demandeurId: 'u-achat1',
-    dateSouhaitee: '2026-12-22',
+    dateSouhaitee: futureDate(12),
     justification: 'Réapprovisionnement stock central',
     lignes: [{ sku: 'ART-002', quantiteDemandee: 30, quantiteServieStock: 0, prixEstimeHt: 10000 }],
   });
@@ -639,7 +687,7 @@ test('T-26 : Auto-validation autorisée pour ADMIN et ACHAT, refusée aux autres
     type: 'DEPARTEMENT',
     departementId: 'DEP-1',
     demandeurId: 'u-admin',
-    dateSouhaitee: '2026-12-22',
+    dateSouhaitee: futureDate(12),
     justification: 'Equipement administratif',
     lignes: [{ sku: 'ART-002', quantiteDemandee: 70, quantiteServieStock: 0, prixEstimeHt: 10000 }],
   });
@@ -671,7 +719,7 @@ test('T-26 : Auto-validation autorisée pour ADMIN et ACHAT, refusée aux autres
 
   const pfAchat = creerProforma(daAchatApp.state, {
     fournisseurId: 'FRN-A',
-    dateValidite: '2027-02-01',
+    dateValidite: futureDate(60),
     delaiLivraisonJours: 3,
     creditPaiementJours: 30,
     lignes: [{ sku: 'ART-002', quantite: 20, prixUnitaireHt: 10000, daLigneId: daAchatApp.da.lignes[0].id }],
@@ -706,7 +754,7 @@ test('T-26 : Auto-validation autorisée pour ADMIN et ACHAT, refusée aux autres
     type: 'DEPARTEMENT',
     departementId: 'DEP-1',
     demandeurId: 'u-chef1',
-    dateSouhaitee: '2026-12-22',
+    dateSouhaitee: futureDate(12),
     justification: 'Demande chef DEP-1',
     lignes: [{ sku: 'ART-002', quantiteDemandee: 60, quantiteServieStock: 0, prixEstimeHt: 10000 }],
   });
@@ -724,4 +772,627 @@ test('T-26 : Auto-validation autorisée pour ADMIN et ACHAT, refusée aux autres
     })
   );
 });
+
+test('T-27 : Rectifications Section A (Exemptions ADMIN avec motif obligatoire et traçabilité)', () => {
+  const base = createSeedState();
+
+  // Préparer un BC validé par u-admin
+  const pf = creerProforma(base, {
+    fournisseurId: 'FRN-A',
+    dateValidite: futureDate(60),
+    delaiLivraisonJours: 5,
+    lignes: [{ sku: 'ART-002', quantite: 20, prixUnitaireHt: 10000 }],
+    daIds: [],
+    utilisateurId: 'u-admin',
+  });
+  const sel = selectionnerProforma(pf.state, {
+    proformaRetenuId: pf.proforma.id,
+    proformasComparesIds: [pf.proforma.id],
+    justification: 'Test Section A',
+    utilisateurId: 'u-admin',
+  });
+  const bcC = creerBonCommandeDepuisProforma(sel.state, { proformaId: pf.proforma.id, utilisateurId: 'u-admin' });
+  const bcS = soumettreBonCommande(bcC.state, { bcId: bcC.bc.id, utilisateurId: 'u-admin', version: bcC.bc.version });
+  const bcA = deciderBonCommande(bcS.state, { bcId: bcS.bc.id, utilisateurId: 'u-admin', decision: 'APPROUVE', version: bcS.bc.version });
+  const bcLigneId = bcA.bc.lignes[0].id;
+
+  // A1 & A2 : ADMIN crée la quarantaine en réceptionnant, décide lui-même (rebut), et approuve le rebut avec motif
+  const recAdmin = validerReception(bcA.state, {
+    bcId: bcA.bc.id,
+    numeroBlFournisseur: 'BL-ADM-01',
+    dateLivraison: futureDate(0),
+    receptionnaireId: 'u-admin',
+    lignes: [
+      {
+        bcLigneId,
+        quantiteRecueSaisie: 20,
+        quantiteAccepteeSaisie: 15,
+        quantiteNonConformeSaisie: 5,
+        quantiteRefuseeSaisie: 0,
+        motifNonConformite: 'Lot abîmé',
+      },
+    ],
+  });
+  const qId = recAdmin.quarantainesCreees[0].id;
+  // Non-admin créateur refusé (si u-mag1 crée, u-qc peut, pas u-mag1)
+  assert.throws(() =>
+    deciderQuarantaine(recAdmin.state, {
+      quarantaineId: qId,
+      decision: 'REBUT',
+      motif: '',
+      utilisateurId: 'u-admin',
+    })
+  );
+  const decAdmin = deciderQuarantaine(recAdmin.state, {
+    quarantaineId: qId,
+    decision: 'REBUT',
+    motif: 'Casse constatée par Admin',
+    utilisateurId: 'u-admin',
+  });
+  assert.equal(decAdmin.quarantaine.statut, 'REBUT_A_APPROUVER');
+  assert.throws(() =>
+    approuverRebutQuarantaine(decAdmin.state, {
+      quarantaineId: qId,
+      utilisateurId: 'u-admin',
+      motif: '',
+    })
+  );
+  const appRebutAdmin = approuverRebutQuarantaine(decAdmin.state, {
+    quarantaineId: qId,
+    utilisateurId: 'u-admin',
+    motif: 'Approbation exceptionnelle Admin',
+  });
+  assert.equal(appRebutAdmin.quarantaine.statut, 'REBUTEE');
+
+  // A3 : ADMIN prépare et valide son propre paiement avec motif (refusé sans motif), FINANCE bloqué
+  const facAdmin = saisirFacture(appRebutAdmin.state, {
+    fournisseurId: 'FRN-A',
+    numeroFournisseur: 'FAC-ADM-01',
+    dateFacture: futureDate(0),
+    lignes: [{ bcId: bcA.bc.id, bcLigneId, quantiteFacturee: 15, prixUnitaireHt: 10000 }],
+    utilisateurId: 'u-admin',
+  });
+  const paiAdmin = preparerPaiement(facAdmin.state, {
+    fournisseurId: 'FRN-A',
+    montantTotal: 180000,
+    date: futureDate(0),
+    mode: 'VIREMENT',
+    reference: 'VIR-ADM-01',
+    affectations: [{ factureId: facAdmin.facture.id, montant: 180000 }],
+    preparateurId: 'u-admin',
+  });
+  assert.throws(() =>
+    validerPaiement(paiAdmin.state, {
+      paiementId: paiAdmin.paiement.id,
+      validateurId: 'u-admin',
+      decision: 'VALIDE',
+    })
+  );
+  const valPaiAdmin = validerPaiement(paiAdmin.state, {
+    paiementId: paiAdmin.paiement.id,
+    validateurId: 'u-admin',
+    decision: 'VALIDE',
+    motif: 'Validation urgente trésorerie Admin',
+  });
+  assert.equal(valPaiAdmin.paiement.statut, 'VALIDE');
+
+  // A4 : ADMIN compte et approuve son propre inventaire avec motif
+  const invAdmin = ouvrirInventaire(valPaiAdmin.state, {
+    type: 'PARTIEL',
+    perimetre: 'ART-002',
+    skus: ['ART-002'],
+    utilisateurId: 'u-admin',
+  });
+  const cmpAdmin = saisirComptageInventaire(invAdmin.state, {
+    inventaireId: invAdmin.inventaire.id,
+    compteurId: 'u-admin',
+    saisies: [{ sku: 'ART-002', quantiteComptee: invAdmin.inventaire.lignes[0].theoriqueAuComptage }],
+  });
+  assert.throws(() =>
+    approuverEtCloturerInventaire(cmpAdmin.state, {
+      inventaireId: cmpAdmin.inventaire.id,
+      approbateurId: 'u-admin',
+    })
+  );
+  const cloAdmin = approuverEtCloturerInventaire(cmpAdmin.state, {
+    inventaireId: cmpAdmin.inventaire.id,
+    approbateurId: 'u-admin',
+    motif: 'Clôture inventaire Admin tracée',
+  });
+  assert.equal(cloAdmin.inventaire.statut, 'CLOTURE');
+
+  // A5 : ADMIN approuve une exception facture (c) sur une facture qu'il a créée; FINANCE ne peut pas sur sa propre facture
+  const facPrixAdmin = saisirFacture(recAdmin.state, {
+    fournisseurId: 'FRN-A',
+    numeroFournisseur: 'FAC-EXC-ADM',
+    dateFacture: futureDate(0),
+    lignes: [{ bcId: bcA.bc.id, bcLigneId, quantiteFacturee: 15, prixUnitaireHt: 11500 }],
+    utilisateurId: 'u-admin',
+  });
+  assert.equal(facPrixAdmin.facture.statut, 'BLOQUEE');
+  const resExcAdmin = resoudreEcartFacture(facPrixAdmin.state, {
+    factureId: facPrixAdmin.facture.id,
+    option: 'c',
+    motif: 'Tarif urgent validé par Admin',
+    utilisateurId: 'u-admin',
+    approbateurExceptionId: 'u-admin',
+  });
+  assert.equal(resExcAdmin.facture.statut, 'VALIDEE');
+
+  // A6 & B14 : ADMIN retire la DA SOUMISE d'un autre utilisateur avec motif et log RETRAIT_DA
+  const daDem = creerDemandeAchat(base, {
+    type: 'DEPARTEMENT',
+    departementId: 'DEP-1',
+    demandeurId: 'u-dem1',
+    dateSouhaitee: futureDate(10),
+    justification: 'Test retrait Admin',
+    lignes: [{ sku: 'ART-002', quantiteDemandee: 10, quantiteServieStock: 0, prixEstimeHt: 10000 }],
+  });
+  const daDemSub = soumettreDemandeAchat(daDem.state, {
+    daId: daDem.da.id,
+    utilisateurId: 'u-dem1',
+    version: daDem.da.version,
+  });
+  assert.throws(() =>
+    retirerDemandeAchat(daDemSub.state, {
+      daId: daDemSub.da.id,
+      utilisateurId: 'u-achat1',
+      version: daDemSub.da.version,
+    })
+  );
+  assert.throws(() =>
+    retirerDemandeAchat(daDemSub.state, {
+      daId: daDemSub.da.id,
+      utilisateurId: 'u-admin',
+      version: daDemSub.da.version,
+    })
+  );
+  const retAdmin = retirerDemandeAchat(daDemSub.state, {
+    daId: daDemSub.da.id,
+    utilisateurId: 'u-admin',
+    version: daDemSub.da.version,
+    motif: 'Correction demandée par le service',
+  });
+  assert.equal(retAdmin.da.statut, 'BROUILLON');
+  assert.equal(retAdmin.state.journalAudit[0].action, 'RETRAIT_DA');
+});
+
+test('T-28 : Rectifications Section B & E (DA, Pro-forma/BC, Avenant BC-05, Réception/Quarantaine, Facture/Avoir, Inventaire, Délégation)', () => {
+  const base = createSeedState();
+
+  // B6 (DA-02) : Date souhaitée passée refusée
+  assert.throws(() =>
+    creerDemandeAchat(base, {
+      type: 'DEPARTEMENT',
+      departementId: 'DEP-1',
+      demandeurId: 'u-dem1',
+      dateSouhaitee: pastDate(2),
+      justification: 'Date passée',
+      lignes: [{ sku: 'ART-002', quantiteDemandee: 10, quantiteServieStock: 0, prixEstimeHt: 10000 }],
+    })
+  );
+
+  // B5 (DA-11) : Annulation DA refusée pour non-auteur sans ACHAT/ADMIN
+  const daB5 = creerDemandeAchat(base, {
+    type: 'DEPARTEMENT',
+    departementId: 'DEP-1',
+    demandeurId: 'u-dem1',
+    dateSouhaitee: futureDate(10),
+    justification: 'Test annulation B5',
+    lignes: [{ sku: 'ART-002', quantiteDemandee: 15, quantiteServieStock: 0, prixEstimeHt: 10000 }],
+  });
+  assert.throws(() =>
+    annulerDemandeAchat(daB5.state, {
+      daId: daB5.da.id,
+      utilisateurId: 'u-finance',
+      motif: 'Non autorisé',
+    })
+  );
+  // B1 (BC-08) : Pro-forma lié à une DA BROUILLON refusé
+  assert.throws(() =>
+    creerProforma(daB5.state, {
+      fournisseurId: 'FRN-A',
+      dateValidite: futureDate(30),
+      delaiLivraisonJours: 5,
+      lignes: [{ sku: 'ART-002', quantite: 15, prixUnitaireHt: 10000 }],
+      daIds: [daB5.da.id],
+      utilisateurId: 'u-achat1',
+    })
+  );
+
+  // Approuver la DA puis tester B3 (BC-06/BC-10), B2 (BC-09), E2 (BC-13), BC-05
+  const daSub = soumettreDemandeAchat(daB5.state, { daId: daB5.da.id, utilisateurId: 'u-dem1', version: daB5.da.version });
+  const daApp = deciderDemandeAchat(daSub.state, { daId: daSub.da.id, utilisateurId: 'u-achat1', decision: 'APPROUVEE', version: daSub.da.version });
+  const daLigneId = daApp.da.lignes[0].id;
+  assert.equal(getQuantiteDisponiblePourProformaDaLigne(daApp.state, daApp.da.id, daLigneId), 15);
+
+  // B3 : Quantité excessive sur pro-forma (> 15) refusée
+  assert.throws(() =>
+    creerProforma(daApp.state, {
+      fournisseurId: 'FRN-A',
+      dateValidite: futureDate(30),
+      delaiLivraisonJours: 5,
+      lignes: [{ sku: 'ART-002', quantite: 20, prixUnitaireHt: 10000, daLigneId }],
+      daIds: [daApp.da.id],
+      utilisateurId: 'u-achat1',
+    })
+  );
+
+  const pf1 = creerProforma(daApp.state, {
+    fournisseurId: 'FRN-A',
+    dateValidite: futureDate(30),
+    delaiLivraisonJours: 5,
+    lignes: [{ sku: 'ART-002', quantite: 10, prixUnitaireHt: 10000, daLigneId }],
+    daIds: [daApp.da.id],
+    utilisateurId: 'u-achat1',
+  });
+  const sel1 = selectionnerProforma(pf1.state, {
+    proformaRetenuId: pf1.proforma.id,
+    proformasComparesIds: [pf1.proforma.id],
+    justification: 'Fournisseur A retenu',
+    utilisateurId: 'u-achat1',
+  });
+  const bc1 = creerBonCommandeDepuisProforma(sel1.state, { proformaId: pf1.proforma.id, utilisateurId: 'u-achat1' });
+
+  // B2 (BC-09) : Deuxième BC actif depuis le même pro-forma refusé
+  assert.throws(() =>
+    creerBonCommandeDepuisProforma(bc1.state, { proformaId: pf1.proforma.id, utilisateurId: 'u-achat1' })
+  );
+
+  // E2 (BC-13) : Annulation d'un BC BROUILLON restaure le PF en RECU
+  const bcAnnBrouillon = annulerReliquatOuBc(bc1.state, {
+    bcId: bc1.bc.id,
+    utilisateurId: 'u-achat1',
+    motif: 'Annulation brouillon test',
+  });
+  assert.equal(bcAnnBrouillon.bc.statut, 'ANNULE');
+  assert.equal(bcAnnBrouillon.state.proformas.find((p) => p.id === pf1.proforma.id)!.statut, 'RECU');
+
+  // Re-sélectionner et approuver BC pour tester BC-05, B4, REC-06, B11, B12, B13, B9, B10
+  const sel2 = selectionnerProforma(bcAnnBrouillon.state, {
+    proformaRetenuId: pf1.proforma.id,
+    proformasComparesIds: [pf1.proforma.id],
+    justification: 'Re-sélection après annulation brouillon',
+    utilisateurId: 'u-achat1',
+  });
+  const bcC = creerBonCommandeDepuisProforma(sel2.state, { proformaId: pf1.proforma.id, utilisateurId: 'u-achat1' });
+  const bcS = soumettreBonCommande(bcC.state, { bcId: bcC.bc.id, utilisateurId: 'u-achat1', version: bcC.bc.version });
+  const bcA = deciderBonCommande(bcS.state, { bcId: bcS.bc.id, utilisateurId: 'u-achat2', decision: 'APPROUVE', version: bcS.bc.version });
+  const bcLigneId = bcA.bc.lignes[0].id;
+
+  // BC-05 : Avenant à la hausse déclenche SOUMIS, rejet restaure l'état antérieur
+  const avHausse = creerAvenantBonCommande(bcA.state, {
+    bcId: bcA.bc.id,
+    lignes: [{ bcLigneId, quantiteCommandee: 12, prixUnitaireHt: 10500 }],
+    motif: 'Ajustement volume +2',
+    utilisateurId: 'u-achat1',
+    version: bcA.bc.version,
+  });
+  assert.equal(avHausse.revalidationRequise, true);
+  assert.equal(avHausse.bc.statut, 'SOUMIS');
+  const avRejet = deciderBonCommande(avHausse.state, {
+    bcId: avHausse.bc.id,
+    utilisateurId: 'u-achat2',
+    decision: 'REJETE',
+    motif: 'Hausse non justifiée',
+    version: avHausse.bc.version,
+  });
+  assert.equal(avRejet.bc.statut, 'APPROUVE');
+  assert.equal(avRejet.bc.lignes[0].quantiteCommandee, 10);
+
+  // Réception avec 4 acceptées, 5 quarantaine, 1 refusée reprise à la livraison (REC-06)
+  const rec = validerReception(avRejet.state, {
+    bcId: bcA.bc.id,
+    numeroBlFournisseur: 'BL-UNIQ-01',
+    dateLivraison: futureDate(0),
+    receptionnaireId: 'u-mag1',
+    reprisALaLivraison: true,
+    lignes: [
+      {
+        bcLigneId,
+        quantiteRecueSaisie: 10,
+        quantiteAccepteeSaisie: 4,
+        quantiteNonConformeSaisie: 5,
+        quantiteRefuseeSaisie: 1,
+        motifNonConformite: 'Lot mixte',
+      },
+    ],
+  });
+  assert.equal(rec.retoursCrees[0].statut, 'SOLDE');
+  assert.equal(rec.retoursCrees[0].reprisALaLivraison, true);
+
+  // B4 (REC-03/REC-10) : Même numéro BL sur même fournisseur refusé
+  assert.throws(() =>
+    validerReception(rec.state, {
+      bcId: bcA.bc.id,
+      numeroBlFournisseur: 'bl-uniq-01',
+      dateLivraison: futureDate(0),
+      receptionnaireId: 'u-mag1',
+      lignes: [{ bcLigneId, quantiteRecueSaisie: 1, quantiteAccepteeSaisie: 1, quantiteNonConformeSaisie: 0, quantiteRefuseeSaisie: 0 }],
+    })
+  );
+
+  // B11 & B12 (REC-04) : Décision partielle/mixte sur quarantaine (libérer 2, retourner 2, laisser 1 en attente)
+  const qId = rec.quarantainesCreees[0].id;
+  const facAtt = saisirFacture(rec.state, {
+    fournisseurId: 'FRN-A',
+    numeroFournisseur: 'FAC-Q-01',
+    dateFacture: futureDate(0),
+    lignes: [{ bcId: bcA.bc.id, bcLigneId, quantiteFacturee: 6, prixUnitaireHt: 10000 }],
+    utilisateurId: 'u-compta',
+  });
+  assert.equal(facAtt.facture.statut, 'BLOQUEE'); // 6 facturées vs 4 acceptées
+
+  const qMix = deciderQuarantaine(facAtt.state, {
+    quarantaineId: qId,
+    repartition: { liberer: 2, retourner: 2, rebut: 0 },
+    motif: 'Tri qualité 2 OK / 2 retour',
+    utilisateurId: 'u-qc',
+  });
+  assert.equal(qMix.quarantaine.quantite, 1); // reste 1 EN_ATTENTE
+  assert.equal(qMix.quarantaine.statut, 'EN_ATTENTE');
+  assert.equal(qMix.state.demandesAchat.find((d) => d.id === daApp.da.id)!.lignes[0].quantiteRecueAcceptee, 6);
+  // Facture de 6 automatiquement débloquée lors de la libération des 2 unités !
+  assert.equal(qMix.state.factures.find((f) => f.id === facAtt.facture.id)!.statut, 'VALIDEE');
+
+  // B13 (REC-14) : Contre-passation bloquée car une quarantaine issue de la réception a déjà été traitée
+  assert.throws(() =>
+    contrepasserReception(qMix.state, {
+      receptionId: rec.reception.id,
+      utilisateurId: 'u-admin',
+      motif: 'Test blocage contre-passation',
+    })
+  );
+
+  // Contre-passation sur réception non traitée -> annule quarantaine/retour et libère le N° BL pour resaisie
+  const recCpOk = validerReception(avRejet.state, {
+    bcId: bcA.bc.id,
+    numeroBlFournisseur: 'BL-REUSE-01',
+    dateLivraison: futureDate(0),
+    receptionnaireId: 'u-mag1',
+    lignes: [
+      {
+        bcLigneId,
+        quantiteRecueSaisie: 10,
+        quantiteAccepteeSaisie: 5,
+        quantiteNonConformeSaisie: 3,
+        quantiteRefuseeSaisie: 2,
+        motifNonConformite: 'Erreur comptage',
+      },
+    ],
+  });
+  const cpOk = contrepasserReception(recCpOk.state, {
+    receptionId: recCpOk.reception.id,
+    utilisateurId: 'u-admin',
+    motif: 'Annulation BL erroné',
+  });
+  assert.equal(cpOk.reception.statut, 'ANNULEE');
+  assert.equal(cpOk.state.quarantaines.find((q) => q.id === recCpOk.quarantainesCreees[0].id)!.statut, 'ANNULEE');
+  assert.equal(cpOk.state.retoursFournisseur.find((rf) => rf.id === recCpOk.retoursCrees[0].id)!.statut, 'ANNULE');
+  const recReused = validerReception(cpOk.state, {
+    bcId: bcA.bc.id,
+    numeroBlFournisseur: 'BL-REUSE-01',
+    dateLivraison: futureDate(0),
+    receptionnaireId: 'u-mag1',
+    lignes: [{ bcLigneId, quantiteRecueSaisie: 5, quantiteAccepteeSaisie: 5, quantiteNonConformeSaisie: 0, quantiteRefuseeSaisie: 0 }],
+  });
+  assert.equal(recReused.reception.statut, 'VALIDEE');
+});
+
+test('T-29 : Contre-passation B13 complète, B7, B9, B10, E1 et E3', () => {
+  const base = createSeedState();
+  // Préparer DA complète de 10 -> BC 10 -> Réception 10 -> DA passe à CLOTUREE -> Contre-passation -> DA repasse EN_TRAITEMENT
+  const daC = creerDemandeAchat(base, {
+    type: 'DEPARTEMENT',
+    departementId: 'DEP-1',
+    demandeurId: 'u-dem1',
+    dateSouhaitee: futureDate(10),
+    justification: 'Test contre-passation DA',
+    lignes: [{ sku: 'ART-002', quantiteDemandee: 10, quantiteServieStock: 0, prixEstimeHt: 10000 }],
+  });
+  const daS = soumettreDemandeAchat(daC.state, { daId: daC.da.id, utilisateurId: 'u-dem1', version: daC.da.version });
+  const daA = deciderDemandeAchat(daS.state, { daId: daS.da.id, utilisateurId: 'u-achat1', decision: 'APPROUVEE', version: daS.da.version });
+  const pf = creerProforma(daA.state, {
+    fournisseurId: 'FRN-A',
+    dateValidite: futureDate(30),
+    delaiLivraisonJours: 4,
+    lignes: [{ sku: 'ART-002', quantite: 10, prixUnitaireHt: 10000, daLigneId: daA.da.lignes[0].id }],
+    daIds: [daA.da.id],
+    utilisateurId: 'u-achat1',
+  });
+  const sel = selectionnerProforma(pf.state, {
+    proformaRetenuId: pf.proforma.id,
+    proformasComparesIds: [pf.proforma.id],
+    justification: 'Unique offre test',
+    utilisateurId: 'u-achat1',
+  });
+  const bcC = creerBonCommandeDepuisProforma(sel.state, { proformaId: pf.proforma.id, utilisateurId: 'u-achat1' });
+  const bcS = soumettreBonCommande(bcC.state, { bcId: bcC.bc.id, utilisateurId: 'u-achat1', version: bcC.bc.version });
+  const bcA = deciderBonCommande(bcS.state, { bcId: bcS.bc.id, utilisateurId: 'u-achat2', decision: 'APPROUVE', version: bcS.bc.version });
+  const rec = validerReception(bcA.state, {
+    bcId: bcA.bc.id,
+    numeroBlFournisseur: 'BL-FULL-10',
+    dateLivraison: futureDate(0),
+    receptionnaireId: 'u-mag1',
+    lignes: [
+      {
+        bcLigneId: bcA.bc.lignes[0].id,
+        quantiteRecueSaisie: 10,
+        quantiteAccepteeSaisie: 10,
+        quantiteNonConformeSaisie: 0,
+        quantiteRefuseeSaisie: 0,
+      },
+    ],
+  });
+  assert.equal(rec.state.demandesAchat.find((d) => d.id === daA.da.id)!.statut, 'CLOTUREE');
+  const cp = contrepasserReception(rec.state, {
+    receptionId: rec.reception.id,
+    utilisateurId: 'u-admin',
+    motif: 'Erreur de saisie BL',
+  });
+  assert.equal(cp.reception.statut, 'ANNULEE');
+  assert.equal(cp.state.demandesAchat.find((d) => d.id === daA.da.id)!.statut, 'EN_TRAITEMENT');
+  assert.equal(cp.state.demandesAchat.find((d) => d.id === daA.da.id)!.lignes[0].quantiteRecueAcceptee, 0);
+
+  // B9 (MAT-08) : Saisie facture sur fournisseur différent du BC refusée
+  assert.throws(() =>
+    saisirFacture(rec.state, {
+      fournisseurId: 'FRN-B',
+      numeroFournisseur: 'FAC-MISMATCH',
+      dateFacture: futureDate(0),
+      lignes: [{ bcId: bcA.bc.id, bcLigneId: bcA.bc.lignes[0].id, quantiteFacturee: 10, prixUnitaireHt: 10000 }],
+      utilisateurId: 'u-compta',
+    })
+  );
+
+  // B10 (PAY-11) : Avoir sans numéro, <= 0 ou supérieur au TTC refusé
+  const facOk = saisirFacture(rec.state, {
+    fournisseurId: 'FRN-A',
+    numeroFournisseur: 'FAC-AV-TEST',
+    dateFacture: futureDate(0),
+    lignes: [{ bcId: bcA.bc.id, bcLigneId: bcA.bc.lignes[0].id, quantiteFacturee: 10, prixUnitaireHt: 10000 }],
+    utilisateurId: 'u-compta',
+  });
+  assert.throws(() =>
+    enregistrerAvoir(facOk.state, { factureId: facOk.facture.id, numeroFournisseur: ' ', montantHt: 1000, utilisateurId: 'u-compta' })
+  );
+  assert.throws(() =>
+    enregistrerAvoir(facOk.state, { factureId: facOk.facture.id, numeroFournisseur: 'AV-NEG', montantHt: -500, utilisateurId: 'u-compta' })
+  );
+  assert.throws(() =>
+    enregistrerAvoir(facOk.state, { factureId: facOk.facture.id, numeroFournisseur: 'AV-TOP', montantHt: 120000, utilisateurId: 'u-compta' })
+  );
+
+  // B7 (STK-03/STK-10) : Distribution directe avec qté > dispo ou <= 0 refusée
+  assert.throws(() =>
+    creerDistributionDirecte(base, {
+      departementId: 'DEP-1',
+      demandeurId: 'u-dem1',
+      destinataireNom: 'Jean',
+      lignes: [{ sku: 'ART-001', quantite: 999 }],
+    })
+  );
+  assert.throws(() =>
+    creerDistributionDirecte(base, {
+      departementId: 'DEP-1',
+      demandeurId: 'u-dem1',
+      destinataireNom: 'Jean',
+      lignes: [{ sku: 'ART-001', quantite: 0 }],
+    })
+  );
+
+  // E1 (STK-12) : Comptage négatif refusé
+  const inv = ouvrirInventaire(base, { type: 'PARTIEL', perimetre: 'ART-001', skus: ['ART-001'], utilisateurId: 'u-mag1' });
+  assert.throws(() =>
+    saisirComptageInventaire(inv.state, {
+      inventaireId: inv.inventaire.id,
+      compteurId: 'u-mag1',
+      saisies: [{ sku: 'ART-001', quantiteComptee: -5 }],
+    })
+  );
+
+  // E3 (REF-11) : Délégation avec dateFin < dateDebut refusée
+  assert.throws(() =>
+    creerDelegation(base, {
+      delegantId: 'u-chef1',
+      delegataireId: 'u-achat1',
+      role: 'CHEF_SERVICE',
+      dateDebut: futureDate(10),
+      dateFin: futureDate(2),
+      auteurId: 'u-admin',
+    })
+  );
+});
+
+test('T-30 : Cloisonnement des produits par département et accès global exclusif au département Achats/Admin', () => {
+  const base = createSeedState();
+
+  const skusDep1 = getArticlesAutorises(base, 'u-dem1', 'DEP-1').map((a) => a.sku);
+  const skusDep2 = getArticlesAutorises(base, 'u-dem2', 'DEP-2').map((a) => a.sku);
+  const skusDep3 = getArticlesAutorises(base, 'u-dem3', 'DEP-3').map((a) => a.sku);
+  const skusDep4 = getArticlesAutorises(base, 'u-dem4', 'DEP-4').map((a) => a.sku);
+  const skusAchat = getArticlesAutorises(base, 'u-achat1').map((a) => a.sku);
+  const skusAdmin = getArticlesAutorises(base, 'u-admin').map((a) => a.sku);
+
+  assert.deepEqual(skusDep1, ['ART-001', 'ART-002', 'ART-004', 'ART-005']);
+  assert.deepEqual(skusDep2, ['ART-003', 'ART-006', 'ART-007', 'ART-008']);
+  assert.deepEqual(skusDep3, ['ART-009', 'ART-010', 'ART-011', 'ART-012']);
+  assert.deepEqual(skusDep4, ['ART-013', 'ART-014', 'ART-015']);
+  assert.equal(skusAchat.length, base.articles.length);
+  assert.equal(skusAdmin.length, base.articles.length);
+  assert.ok(skusAchat.includes('ART-016') && skusAchat.includes('ART-017'));
+
+  // DEP-1 ne peut pas demander un produit de DEP-2 (ART-003) ni un produit réservé Achats (ART-016)
+  assert.throws(() =>
+    creerDemandeAchat(base, {
+      type: 'DEPARTEMENT',
+      departementId: 'DEP-1',
+      demandeurId: 'u-dem1',
+      dateSouhaitee: futureDate(10),
+      justification: 'Essai hors catalogue département',
+      lignes: [{ sku: 'ART-003', quantiteDemandee: 1, quantiteServieStock: 0, prixEstimeHt: 220000 }],
+    })
+  );
+  assert.throws(() =>
+    creerDemandeAchat(base, {
+      type: 'DEPARTEMENT',
+      departementId: 'DEP-1',
+      demandeurId: 'u-dem1',
+      dateSouhaitee: futureDate(10),
+      justification: 'Essai article réservé Achats',
+      lignes: [{ sku: 'ART-016', quantiteDemandee: 1, quantiteServieStock: 0, prixEstimeHt: 1450000 }],
+    })
+  );
+  // DEP-1 ne peut pas contourner en imputant un autre département
+  assert.throws(() =>
+    creerDemandeAchat(base, {
+      type: 'DEPARTEMENT',
+      departementId: 'DEP-2',
+      demandeurId: 'u-dem1',
+      dateSouhaitee: futureDate(10),
+      justification: 'Contournement département',
+      lignes: [{ sku: 'ART-003', quantiteDemandee: 1, quantiteServieStock: 0, prixEstimeHt: 220000 }],
+    })
+  );
+
+  // Distribution directe soumise à la même règle
+  assert.throws(() =>
+    creerDistributionDirecte(base, {
+      departementId: 'DEP-2',
+      demandeurId: 'u-dem2',
+      destinataireNom: 'Logistique',
+      lignes: [{ sku: 'ART-009', quantite: 1 }],
+    })
+  );
+
+  // Chaque département peut demander son propre produit
+  const okDep3 = creerDemandeAchat(base, {
+    type: 'DEPARTEMENT',
+    departementId: 'DEP-3',
+    demandeurId: 'u-dem3',
+    dateSouhaitee: futureDate(10),
+    justification: 'Claviers IT',
+    lignes: [{ sku: 'ART-009', quantiteDemandee: 4, quantiteServieStock: 0, prixEstimeHt: 65000 }],
+  });
+  assert.equal(okDep3.da.lignes[0].sku, 'ART-009');
+
+  // Seul le département Achats (u-achat1) peut tout demander (y compris produits de tous départements + exclusifs Achats)
+  const okAchat = creerDemandeAchat(base, {
+    type: 'DEPARTEMENT',
+    departementId: 'DEP-ACHAT',
+    demandeurId: 'u-achat1',
+    dateSouhaitee: futureDate(10),
+    justification: 'Commande transverse Achats tous produits',
+    lignes: [
+      { sku: 'ART-001', quantiteDemandee: 2, quantiteServieStock: 0, prixEstimeHt: 18000 },
+      { sku: 'ART-003', quantiteDemandee: 1, quantiteServieStock: 0, prixEstimeHt: 220000 },
+      { sku: 'ART-012', quantiteDemandee: 1, quantiteServieStock: 0, prixEstimeHt: 350000 },
+      { sku: 'ART-014', quantiteDemandee: 1, quantiteServieStock: 0, prixEstimeHt: 85000 },
+      { sku: 'ART-016', quantiteDemandee: 1, quantiteServieStock: 0, prixEstimeHt: 1450000 },
+    ],
+  });
+  assert.equal(okAchat.da.lignes.length, 5);
+});
+
+
 

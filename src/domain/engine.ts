@@ -6,6 +6,7 @@ import {
   Budget,
   Comparatif,
   DaType,
+  Delegation,
   DemandeAchat,
   DemandeAchatLigne,
   Distribution,
@@ -115,6 +116,33 @@ export function hasAnyRole(state: ProcurementState, userId: string, allowed: Rol
     throw new Error(`Action refusée : rôle requis (${allowed.join(' ou ')}).`);
   }
   return matched;
+}
+
+export function utilisateurPeutToutDemander(state: ProcurementState, user: Utilisateur): boolean {
+  const { roles } = getRolesEffectifs(state, user);
+  return roles.includes('ACHAT') || roles.includes('ADMIN') || user.departementId === 'DEP-ACHAT';
+}
+
+export function getArticlesAutorises(
+  state: ProcurementState,
+  utilisateurId: string,
+  targetDepartementId?: string,
+  daType: DaType = 'DEPARTEMENT'
+): Article[] {
+  const user = getUserOrThrow(state, utilisateurId);
+  const actifs = state.articles.filter((a) => a.actif);
+  if (utilisateurPeutToutDemander(state, user)) {
+    return actifs;
+  }
+  if (daType === 'STOCK') {
+    const { roles } = getRolesEffectifs(state, user);
+    if (roles.includes('MAGASINIER')) {
+      return actifs;
+    }
+  }
+  const deptEffectif = user.departementId || targetDepartementId;
+  if (!deptEffectif) return [];
+  return actifs.filter((a) => Array.isArray(a.departementsAutorises) && a.departementsAutorises.includes(deptEffectif));
 }
 
 // RG-GEN-01 : Numérotation TYPE-AAAA-NNNNN dans transaction
@@ -438,7 +466,8 @@ function verifierApprobateurEtape(
   approbateurId: string,
   auteurId: string,
   etape: ApprobationEtape,
-  etapesPrecedentes: ApprobationEtape[]
+  etapesPrecedentes: ApprobationEtape[],
+  motif?: string
 ): RoleCode {
   const user = getUserOrThrow(state, approbateurId);
   const { roles, departementsChef } = getRolesEffectifs(state, user);
@@ -449,9 +478,17 @@ function verifierApprobateurEtape(
   if (approbateurId === auteurId && !canSelfApprove) {
     throw new Error('Séparation des tâches (RG-APP-04) : le créateur ne peut pas approuver son propre document.');
   }
-  // RG-APP-03 : Une personne ne satisfait qu'une seule étape sur un document
-  if (etapesPrecedentes.some((e) => e.decision === 'APPROUVEE' && e.decideParId === approbateurId)) {
-    throw new Error('Séparation des tâches (RG-APP-03) : une même personne ne peut pas valider deux étapes du même document.');
+  // RG-APP-03 : Une personne ne satisfait qu'une seule étape sur un document (sauf ADMIN avec motif tracé)
+  const dejaValideParUtilisateur = etapesPrecedentes.some(
+    (e) => e.decision === 'APPROUVEE' && e.decideParId === approbateurId
+  );
+  if (dejaValideParUtilisateur) {
+    if (!roles.includes('ADMIN')) {
+      throw new Error('Séparation des tâches (RG-APP-03) : une même personne ne peut pas valider deux étapes du même document.');
+    }
+    if (!motif?.trim()) {
+      throw new Error('Motif obligatoire (ADMIN) : une justification écrite est requise pour valider une deuxième étape sur le même document.');
+    }
   }
 
   // Vérification par rôle autorisé sur l'étape
@@ -500,14 +537,30 @@ export function creerDemandeAchat(
 
   const state = cloneState(stateInput);
   const demandeur = getUserOrThrow(state, input.demandeurId);
+  const canRequestAll = utilisateurPeutToutDemander(state, demandeur);
   if (input.type === 'STOCK') {
     hasAnyRole(state, demandeur.id, ['ACHAT', 'MAGASINIER', 'ADMIN']);
+  }
+  const effectiveDeptId = input.type === 'STOCK' ? 'DEP-STOCK' : input.departementId;
+  if (
+    input.type === 'DEPARTEMENT' &&
+    !canRequestAll &&
+    demandeur.departementId &&
+    input.departementId !== demandeur.departementId
+  ) {
+    throw new Error(
+      `Action refusée : vous ne pouvez créer une demande que pour votre département (${demandeur.departementId}).`
+    );
   }
   if (!input.justification.trim()) {
     throw new Error('La justification est obligatoire (RG-DA-02).');
   }
   if (!input.dateSouhaitee) {
     throw new Error('La date souhaitée est obligatoire (RG-DA-02).');
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  if (input.dateSouhaitee < today) {
+    throw new Error(`Date souhaitée invalide (DA-02) : ${input.dateSouhaitee} est antérieure à aujourd’hui (${today}).`);
   }
   if (!input.lignes.length) {
     throw new Error('La demande d’achat doit contenir au moins une ligne (RG-DA-02).');
@@ -520,6 +573,14 @@ export function creerDemandeAchat(
   const lignes: DemandeAchatLigne[] = input.lignes.map((l, idx) => {
     const art = state.articles.find((a) => a.sku === l.sku && a.actif);
     if (!art) throw new Error(`Article inconnu ou inactif (${l.sku}) — RG-DA-03.`);
+    if (!canRequestAll && input.type !== 'STOCK') {
+      const autorises = art.departementsAutorises ?? [];
+      if (!autorises.includes(effectiveDeptId)) {
+        throw new Error(
+          `Article non autorisé pour le département ${effectiveDeptId} (${art.sku} — ${art.libelle}). Seul le département Achats peut demander tous les produits.`
+        );
+      }
+    }
     const unite = l.uniteSaisie ?? art.uniteBase;
     const qtyBase = convertirVersUniteBase(art, l.quantiteDemandee, unite);
     const dispo = state.stock[art.sku]?.disponible ?? 0;
@@ -632,14 +693,23 @@ export function soumettreDemandeAchat(
 
 export function retirerDemandeAchat(
   stateInput: ProcurementState,
-  params: { daId: string; utilisateurId: string; version: number; operationId?: string }
+  params: { daId: string; utilisateurId: string; version: number; motif?: string; source?: SourceAction; operationId?: string }
 ): { state: ProcurementState; da: DemandeAchat } {
   const state = cloneState(stateInput);
   const da = state.demandesAchat.find((d) => d.id === params.daId);
   if (!da) throw new Error('DA introuvable.');
   if (da.version !== params.version) throw new Error('Document modifié par un autre utilisateur.');
   if (da.statut !== 'SOUMISE') throw new Error('Seule une DA SOUMISE peut être retirée.');
-  if (da.demandeurId !== params.utilisateurId) throw new Error('Seul l’auteur peut retirer sa DA.');
+  const user = getUserOrThrow(state, params.utilisateurId);
+  const { roles } = getRolesEffectifs(state, user);
+  const estAuteur = da.demandeurId === params.utilisateurId;
+  const estAdmin = roles.includes('ADMIN');
+  if (!estAuteur && !estAdmin) {
+    throw new Error('Seul l’auteur ou un administrateur peut retirer cette DA.');
+  }
+  if (!estAuteur && estAdmin && !params.motif?.trim()) {
+    throw new Error('Motif obligatoire (ADMIN) pour retirer la DA d’un autre utilisateur.');
+  }
   if (da.etapes.some((e) => e.decision !== 'EN_ATTENTE')) {
     throw new Error('Retrait refusé : une décision d’approbation a déjà été prise.');
   }
@@ -648,6 +718,20 @@ export function retirerDemandeAchat(
   da.version += 1;
   da.modifieLe = new Date().toISOString();
   da.modifiePar = params.utilisateurId;
+
+  appendAudit(state, {
+    utilisateurId: params.utilisateurId,
+    roleUtilise: !estAuteur && estAdmin ? 'ADMIN' : (user.roles[0] ?? 'DEMANDEUR'),
+    source: params.source ?? 'INTERFACE',
+    action: 'RETRAIT_DA',
+    entite: 'DEMANDE_ACHAT',
+    numero: da.numero,
+    valeurAvant: { statut: 'SOUMISE' },
+    valeurApres: { statut: 'BROUILLON', retraitAdminPourAutrui: !estAuteur },
+    motif: params.motif?.trim(),
+    operationId: params.operationId ?? `op-${Date.now()}`,
+  });
+
   return { state, da };
 }
 
@@ -679,7 +763,8 @@ export function deciderDemandeAchat(
     params.utilisateurId,
     da.demandeurId,
     etape,
-    da.etapes.slice(0, idxEtape)
+    da.etapes.slice(0, idxEtape),
+    params.motif
   );
 
   if (params.decision === 'REJETEE') {
@@ -849,6 +934,15 @@ export function annulerDemandeAchat(
   const state = cloneState(stateInput);
   const da = state.demandesAchat.find((d) => d.id === params.daId);
   if (!da) throw new Error('DA introuvable.');
+  const user = getUserOrThrow(state, params.utilisateurId);
+  const { roles } = getRolesEffectifs(state, user);
+  const estAutorise =
+    da.demandeurId === params.utilisateurId || roles.includes('ACHAT') || roles.includes('ADMIN');
+  if (!estAutorise) {
+    throw new Error(
+      'Action refusée (DA-11) : seul l’auteur, un acheteur (ACHAT) ou un administrateur (ADMIN) peut annuler cette DA.'
+    );
+  }
   if (!params.motif.trim()) throw new Error('Motif obligatoire pour annuler une DA.');
 
   const aDesBc = state.bonsCommande.some(
@@ -912,12 +1006,12 @@ export function annulerDemandeAchat(
 
   appendAudit(state, {
     utilisateurId: params.utilisateurId,
-    roleUtilise: getUserOrThrow(state, params.utilisateurId).roles[0] ?? 'ADMIN',
+    roleUtilise: roles.includes('ADMIN') ? 'ADMIN' : roles.includes('ACHAT') ? 'ACHAT' : (user.roles[0] ?? 'DEMANDEUR'),
     source: 'INTERFACE',
     action: 'ANNULATION_DA',
     entite: 'DEMANDE_ACHAT',
     numero: da.numero,
-    motif: params.motif,
+    motif: params.motif.trim(),
     operationId: params.operationId ?? `op-${Date.now()}`,
   });
 
@@ -979,6 +1073,48 @@ export function calculerScoresProformas(
   });
 }
 
+export function getQuantiteDisponiblePourProformaDaLigne(
+  state: ProcurementState,
+  daId: string,
+  daLigneId: string,
+  excludeProformaId?: string
+): number {
+  const da = state.demandesAchat.find((d) => d.id === daId);
+  const dal = da?.lignes.find((dl) => dl.id === daLigneId);
+  if (!da || !dal) return 0;
+
+  const besoinNet = Math.max(0, dal.quantiteAAcheter - dal.quantiteAnnulee);
+  if (besoinNet <= 0) return 0;
+
+  const qteCommandeeActive = state.bonsCommande
+    .filter((bc) => !['ANNULE', 'REJETE'].includes(bc.statut))
+    .flatMap((bc) => bc.lignes)
+    .filter((bl) => bl.daLigneId === dal.id)
+    .reduce((s, bl) => s + Math.max(0, bl.quantiteCommandee - bl.quantiteAnnulee), 0);
+
+  const pfAvecBcActif = new Set(
+    state.bonsCommande
+      .filter((bc) => !['ANNULE', 'REJETE'].includes(bc.statut))
+      .map((bc) => bc.proformaId)
+  );
+
+  const qteRetenueSansBc = state.proformas
+    .filter(
+      (p) =>
+        p.id !== excludeProformaId &&
+        p.statut === 'RETENU' &&
+        !pfAvecBcActif.has(p.id)
+    )
+    .flatMap((p) => p.lignes.map((pl) => ({ p, pl })))
+    .filter(
+      ({ p, pl }) =>
+        pl.daLigneId === dal.id || (!pl.daLigneId && p.daIds.includes(da.id) && pl.sku === dal.sku)
+    )
+    .reduce((s, { pl }) => s + pl.quantite, 0);
+
+  return Math.max(0, besoinNet - qteCommandeeActive - qteRetenueSansBc);
+}
+
 export function creerProforma(
   stateInput: ProcurementState,
   input: {
@@ -1007,22 +1143,105 @@ export function creerProforma(
   }
   if (!input.lignes.length) throw new Error('Le pro-forma doit contenir au moins une ligne.');
 
+  // B1 (BC-08) : Vérifier que toutes les DA liées sont APPROUVEE ou EN_TRAITEMENT
+  const dasLiees: DemandeAchat[] = [];
+  for (const daId of input.daIds) {
+    const da = state.demandesAchat.find((d) => d.id === daId);
+    if (!da) {
+      throw new Error(`Demande d’achat liée introuvable (${daId}).`);
+    }
+    if (!['APPROUVEE', 'EN_TRAITEMENT'].includes(da.statut)) {
+      throw new Error(
+        `Pro-forma refusé (BC-08) : la DA ${da.numero} est au statut ${da.statut} (seules les DA APPROUVEE ou EN_TRAITEMENT sont éligibles).`
+      );
+    }
+    dasLiees.push(da);
+  }
+
   const pfId = `PF-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
   const numero = nextNumero(state, 'PF');
   const tauxTva = frn.exonereTva ? 0 : frn.tauxTva;
 
+  // B3 (BC-06 & BC-10) : Lier et plafonner les quantités par ligne de DA
+  const cumulParDaLigne = new Map<string, { da: DemandeAchat; dal: DemandeAchatLigne; qte: number }>();
   const lignes: ProformaLigne[] = input.lignes.map((l, idx) => {
     if (l.quantite <= 0 || l.prixUnitaireHt <= 0) {
       throw new Error('Quantité et prix unitaire HT doivent être positifs.');
     }
+    let resolvedDaLigneId = l.daLigneId;
+    if (dasLiees.length > 0) {
+      let matchDa: DemandeAchat | undefined;
+      let matchDal: DemandeAchatLigne | undefined;
+      if (l.daLigneId) {
+        for (const da of dasLiees) {
+          const found = da.lignes.find((dl) => dl.id === l.daLigneId);
+          if (found) {
+            matchDa = da;
+            matchDal = found;
+            break;
+          }
+        }
+        if (!matchDal) {
+          throw new Error(`Ligne de DA (${l.daLigneId}) introuvable dans les DA liées.`);
+        }
+        if (matchDal.sku !== l.sku) {
+          throw new Error(`Article ${l.sku} incohérent avec la ligne de DA (${matchDal.sku}).`);
+        }
+      } else {
+        for (const da of dasLiees) {
+          const candidates = da.lignes.filter(
+            (dl) => dl.sku === l.sku && dl.quantiteAAcheter - dl.quantiteAnnulee > 0
+          );
+          const found =
+            candidates.find(
+              (dl) => getQuantiteDisponiblePourProformaDaLigne(state, da.id, dl.id) > 0
+            ) ?? candidates[0];
+          if (found) {
+            matchDa = da;
+            matchDal = found;
+            resolvedDaLigneId = found.id;
+            break;
+          }
+        }
+        if (!matchDal) {
+          throw new Error(
+            `Pro-forma refusé (BC-10) : aucune ligne à acheter pour ${l.sku} dans les DA sélectionnées.`
+          );
+        }
+      }
+
+      if (matchDa && matchDal) {
+        const prev = cumulParDaLigne.get(matchDal.id);
+        cumulParDaLigne.set(matchDal.id, {
+          da: matchDa,
+          dal: matchDal,
+          qte: (prev?.qte ?? 0) + l.quantite,
+        });
+      }
+    }
+
     return {
       id: `${pfId}-L${idx + 1}`,
       sku: l.sku,
       quantite: l.quantite,
       prixUnitaireHt: arrondirAr(l.prixUnitaireHt),
-      daLigneId: l.daLigneId,
+      daLigneId: resolvedDaLigneId,
     };
   });
+
+  for (const { da, dal, qte } of cumulParDaLigne.values()) {
+    const disponible = getQuantiteDisponiblePourProformaDaLigne(state, da.id, dal.id);
+    if (disponible <= 0) {
+      throw new Error(
+        `Pro-forma refusé (BC-06) : le besoin pour ${dal.sku} sur ${da.numero} est déjà entièrement couvert.`
+      );
+    }
+    if (qte > disponible) {
+      throw new Error(
+        `Quantité excessive (BC-10) : ${qte} demandées sur le pro-forma pour ${dal.sku}, reliquat disponible sur ${da.numero} = ${disponible}.`
+      );
+    }
+  }
 
   const totalHt = lignes.reduce((s, l) => s + arrondirAr(l.quantite * l.prixUnitaireHt), 0);
   const totalTva = lignes.reduce((s, l) => s + calculerTvaLigne(l.quantite * l.prixUnitaireHt, tauxTva), 0);
@@ -1147,6 +1366,48 @@ export function selectionnerProforma(
   const retenu = eligibles.find((p) => p.id === params.proformaRetenuId);
   if (!retenu) throw new Error('Pro-forma retenu invalide ou expiré.');
 
+  // B1 & B3 : Contrôler les DA liées et le reliquat disponible au moment de retenir le pro-forma
+  for (const daId of retenu.daIds) {
+    const da = state.demandesAchat.find((d) => d.id === daId);
+    if (!da || !['APPROUVEE', 'EN_TRAITEMENT'].includes(da.statut)) {
+      throw new Error(`Sélection refusée : la DA liée (${da?.numero ?? daId}) n’est plus active.`);
+    }
+  }
+  if (retenu.daIds.length > 0) {
+    const cumulParDaLigne = new Map<string, { da: DemandeAchat; dal: DemandeAchatLigne; qte: number }>();
+    for (const pl of retenu.lignes) {
+      let matchDa: DemandeAchat | undefined;
+      let matchDal: DemandeAchatLigne | undefined;
+      for (const daId of retenu.daIds) {
+        const da = state.demandesAchat.find((d) => d.id === daId);
+        const found = pl.daLigneId
+          ? da?.lignes.find((dl) => dl.id === pl.daLigneId)
+          : da?.lignes.find((dl) => dl.sku === pl.sku && dl.quantiteAAcheter - dl.quantiteAnnulee > 0);
+        if (da && found) {
+          matchDa = da;
+          matchDal = found;
+          break;
+        }
+      }
+      if (matchDa && matchDal) {
+        const prev = cumulParDaLigne.get(matchDal.id);
+        cumulParDaLigne.set(matchDal.id, {
+          da: matchDa,
+          dal: matchDal,
+          qte: (prev?.qte ?? 0) + pl.quantite,
+        });
+      }
+    }
+    for (const { da, dal, qte } of cumulParDaLigne.values()) {
+      const disponible = getQuantiteDisponiblePourProformaDaLigne(state, da.id, dal.id, retenu.id);
+      if (qte > disponible) {
+        throw new Error(
+          `Sélection refusée (BC-06 / BC-10) : ${qte} unités sur ${retenu.numero} dépassent le reliquat disponible (${disponible}) de ${da.numero}.`
+        );
+      }
+    }
+  }
+
   const montantRef = retenu.totalHt;
   const moinsDeTroisOffres =
     montantRef > state.parametres.seuilS2Concurrence && eligibles.length < 3;
@@ -1210,6 +1471,16 @@ export function creerBonCommandeDepuisProforma(
   if (!pf) throw new Error('Pro-forma introuvable.');
   if (pf.statut !== 'RETENU') throw new Error('Un BC ne peut être créé que depuis un pro-forma RETENU (RG-BC-01).');
 
+  // B2 (BC-09) : Empêcher la création de plusieurs BC actifs depuis un même pro-forma
+  const bcActifExistant = state.bonsCommande.find(
+    (b) => b.proformaId === pf.id && !['ANNULE', 'REJETE'].includes(b.statut)
+  );
+  if (bcActifExistant) {
+    throw new Error(
+      `Création refusée (BC-09) : le bon de commande actif ${bcActifExistant.numero} (${bcActifExistant.statut}) existe déjà pour le pro-forma ${pf.numero}.`
+    );
+  }
+
   const frn = state.fournisseurs.find((f) => f.id === pf.fournisseurId);
   if (!frn || frn.statut === 'BLOQUE' || frn.statut === 'INACTIF') {
     throw new Error('Fournisseur bloqué ou inactif : commande impossible (RG-REF-02).');
@@ -1219,10 +1490,16 @@ export function creerBonCommandeDepuisProforma(
   const numero = nextNumero(state, 'BC');
   const now = new Date().toISOString();
   const daIdPrincipal = pf.daIds[0];
-  const daLiee = state.demandesAchat.find((d) => d.id === daIdPrincipal);
 
   const lignes = pf.lignes.map((pl, idx) => {
     const art = state.articles.find((a) => a.sku === pl.sku);
+    const daPourLigne = pl.daLigneId
+      ? state.demandesAchat.find((d) => d.lignes.some((dl) => dl.id === pl.daLigneId))
+      : state.demandesAchat.find((d) => d.id === daIdPrincipal);
+    const dalPourLigne =
+      pl.daLigneId
+        ? daPourLigne?.lignes.find((dl) => dl.id === pl.daLigneId)
+        : daPourLigne?.lignes.find((dl) => dl.sku === pl.sku && dl.quantiteAAcheter - dl.quantiteAnnulee > 0);
     return {
       id: `${bcId}-L${idx + 1}`,
       sku: pl.sku,
@@ -1232,9 +1509,9 @@ export function creerBonCommandeDepuisProforma(
       unite: art?.uniteBase ?? 'unité',
       prixUnitaireHt: pl.prixUnitaireHt,
       tauxTva: pf.tauxTva,
-      daId: daIdPrincipal,
-      daLigneId: pl.daLigneId,
-      departementId: daLiee?.departementId,
+      daId: daPourLigne?.id ?? daIdPrincipal,
+      daLigneId: pl.daLigneId ?? dalPourLigne?.id,
+      departementId: daPourLigne?.departementId,
     };
   });
 
@@ -1377,20 +1654,41 @@ export function deciderBonCommande(
     params.utilisateurId,
     bc.creePar,
     etape,
-    bc.etapes.slice(0, idx)
+    bc.etapes.slice(0, idx),
+    params.motif
   );
 
   if (params.decision === 'REJETE') {
     if (!params.motif?.trim()) throw new Error('Motif obligatoire lors d’un rejet (RG-APP-08).');
-    etape.decision = 'REJETE' === 'REJETE' ? 'REJETEE' : 'REJETEE';
+    etape.decision = 'REJETEE';
     etape.decideParId = params.utilisateurId;
     etape.decideLe = new Date().toISOString();
     etape.motif = params.motif.trim();
-    bc.statut = 'REJETE';
-    bc.motifAnnulation = params.motif.trim();
-    // RG-APP-08 : son pro-forma repasse à RECU
-    const pf = state.proformas.find((p) => p.id === bc.proformaId);
-    if (pf) pf.statut = 'RECU';
+
+    if (bc.avenantEnAttente) {
+      // Rejet d'un avenant : restaurer les valeurs précédemment approuvées
+      for (const prev of bc.avenantEnAttente.lignesPrecedentes) {
+        const l = bc.lignes.find((bl) => bl.id === prev.bcLigneId);
+        if (l) {
+          l.quantiteCommandee = prev.quantiteCommandee;
+          l.prixUnitaireHt = prev.prixUnitaireHt;
+        }
+      }
+      bc.delaiLivraisonJours = bc.avenantEnAttente.ancienDelaiLivraisonJours;
+      bc.lieuLivraison = bc.avenantEnAttente.ancienLieuLivraison;
+      bc.totalHt = bc.lignes.reduce((s, l) => s + arrondirAr(l.quantiteCommandee * l.prixUnitaireHt), 0);
+      bc.totalTva = bc.lignes.reduce((s, l) => s + calculerTvaLigne(arrondirAr(l.quantiteCommandee * l.prixUnitaireHt), l.tauxTva), 0);
+      bc.totalTtc = bc.totalHt + bc.totalTva;
+      bc.statut = bc.avenantEnAttente.precedentStatut;
+      bc.etapes = [];
+      delete bc.avenantEnAttente;
+    } else {
+      bc.statut = 'REJETE';
+      bc.motifAnnulation = params.motif.trim();
+      // RG-APP-08 : son pro-forma repasse à RECU
+      const pf = state.proformas.find((p) => p.id === bc.proformaId);
+      if (pf) pf.statut = 'RECU';
+    }
     bc.version += 1;
     bc.modifieLe = etape.decideLe;
 
@@ -1414,38 +1712,71 @@ export function deciderBonCommande(
   etape.motif = params.motif?.trim();
 
   if (bc.etapes.every((e) => e.decision === 'APPROUVEE')) {
-    bc.statut = 'APPROUVE';
-    // Mise à jour DA commandée + transfert réservé -> engagé (RG-APP-06)
-    for (const l of bc.lignes) {
-      if (l.daId && l.daLigneId) {
-        const da = state.demandesAchat.find((d) => d.id === l.daId);
-        const dal = da?.lignes.find((dl) => dl.id === l.daLigneId);
-        if (da && dal) {
-          dal.quantiteCommandee += l.quantiteCommandee;
-          if (da.statut === 'APPROUVEE') da.statut = 'EN_TRAITEMENT';
-          if (l.departementId && l.departementId !== 'DEP-STOCK') {
-            const budget = state.budgets.find((b) => b.departementId === l.departementId && b.exercice === state.exercice);
-            if (budget) {
-              const reserveARetirer = arrondirAr(Math.min(l.quantiteCommandee, dal.quantiteAAcheter) * dal.prixEstimeHt);
-              budget.reserve = Math.max(0, budget.reserve - reserveARetirer);
-            }
+    if (bc.avenantEnAttente) {
+      for (const l of bc.lignes) {
+        const prev = bc.avenantEnAttente.lignesPrecedentes.find((p) => p.bcLigneId === l.id);
+        const oldQte = prev?.quantiteCommandee ?? 0;
+        const oldHt = arrondirAr(oldQte * (prev?.prixUnitaireHt ?? l.prixUnitaireHt));
+        const newHt = arrondirAr(l.quantiteCommandee * l.prixUnitaireHt);
+        const deltaQte = l.quantiteCommandee - oldQte;
+        const deltaHt = newHt - oldHt;
+        if (l.daId && l.daLigneId && deltaQte !== 0) {
+          const da = state.demandesAchat.find((d) => d.id === l.daId);
+          const dal = da?.lignes.find((dl) => dl.id === l.daLigneId);
+          if (dal) dal.quantiteCommandee = Math.max(0, dal.quantiteCommandee + deltaQte);
+        }
+        if (l.departementId && l.departementId !== 'DEP-STOCK' && deltaHt !== 0) {
+          const budget = state.budgets.find((b) => b.departementId === l.departementId && b.exercice === state.exercice);
+          if (budget) {
+            budget.engage = Math.max(0, budget.engage + deltaHt);
           }
         }
       }
-      if (l.departementId && l.departementId !== 'DEP-STOCK') {
-        const budget = state.budgets.find((b) => b.departementId === l.departementId && b.exercice === state.exercice);
-        if (budget) {
-          budget.engage += arrondirAr(l.quantiteCommandee * l.prixUnitaireHt);
+      const toutSolde = bc.lignes.every(
+        (bl) => bl.quantiteAccepteeCumulee + bl.quantiteAnnulee >= bl.quantiteCommandee
+      );
+      const anyAcc = bc.lignes.some((bl) => bl.quantiteAccepteeCumulee > 0);
+      bc.statut = toutSolde ? 'SOLDE' : anyAcc ? 'PARTIELLEMENT_RECU' : 'APPROUVE';
+      delete bc.avenantEnAttente;
+      for (const fac of state.factures) {
+        if (fac.bcIds.includes(bc.id) && ['SAISIE', 'EN_CONTROLE', 'BLOQUEE', 'PARTIELLEMENT_VALIDEE'].includes(fac.statut)) {
+          recontrolerFactureEnPlace(state, fac);
         }
       }
+    } else {
+      bc.statut = 'APPROUVE';
+      // Mise à jour DA commandée + transfert réservé -> engagé (RG-APP-06)
+      for (const l of bc.lignes) {
+        if (l.daId && l.daLigneId) {
+          const da = state.demandesAchat.find((d) => d.id === l.daId);
+          const dal = da?.lignes.find((dl) => dl.id === l.daLigneId);
+          if (da && dal) {
+            dal.quantiteCommandee += l.quantiteCommandee;
+            if (da.statut === 'APPROUVEE') da.statut = 'EN_TRAITEMENT';
+            if (l.departementId && l.departementId !== 'DEP-STOCK') {
+              const budget = state.budgets.find((b) => b.departementId === l.departementId && b.exercice === state.exercice);
+              if (budget) {
+                const reserveARetirer = arrondirAr(Math.min(l.quantiteCommandee, dal.quantiteAAcheter) * dal.prixEstimeHt);
+                budget.reserve = Math.max(0, budget.reserve - reserveARetirer);
+              }
+            }
+          }
+        }
+        if (l.departementId && l.departementId !== 'DEP-STOCK') {
+          const budget = state.budgets.find((b) => b.departementId === l.departementId && b.exercice === state.exercice);
+          if (budget) {
+            budget.engage += arrondirAr(l.quantiteCommandee * l.prixUnitaireHt);
+          }
+        }
+      }
+      pushNotification(state, {
+        roleCible: 'MAGASINIER',
+        type: 'BC_APPROUVE',
+        message: `${bc.numero} approuvé (${formatAr(bc.totalHt)} HT) — prêt pour réception.`,
+        lienModule: 'receptions',
+        documentNumero: bc.numero,
+      });
     }
-    pushNotification(state, {
-      roleCible: 'MAGASINIER',
-      type: 'BC_APPROUVE',
-      message: `${bc.numero} approuvé (${formatAr(bc.totalHt)} HT) — prêt pour réception.`,
-      lienModule: 'receptions',
-      documentNumero: bc.numero,
-    });
   }
 
   bc.version += 1;
@@ -1458,6 +1789,7 @@ export function deciderBonCommande(
     entite: 'BON_COMMANDE',
     numero: bc.numero,
     valeurApres: { statut: bc.statut },
+    motif: params.motif?.trim(),
     operationId: params.operationId ?? `op-${Date.now()}`,
   });
 
@@ -1491,6 +1823,190 @@ export function marquerBcEnvoye(
   return { state, bc };
 }
 
+export function creerAvenantBonCommande(
+  stateInput: ProcurementState,
+  params: {
+    bcId: string;
+    lignes: { bcLigneId: string; quantiteCommandee: number; prixUnitaireHt: number }[];
+    delaiLivraisonJours?: number;
+    lieuLivraison?: string;
+    motif: string;
+    utilisateurId: string;
+    version: number;
+    operationId?: string;
+  }
+): { state: ProcurementState; bc: BonCommande; revalidationRequise: boolean } {
+  const cached = checkIdempotence<{ bc: BonCommande; revalidationRequise: boolean }>(stateInput, params.operationId);
+  if (cached) return { state: stateInput, ...cached };
+
+  const state = cloneState(stateInput);
+  const roleUtilise = hasAnyRole(state, params.utilisateurId, ['ACHAT', 'ADMIN']);
+  if (!params.motif.trim()) {
+    throw new Error('Le motif est obligatoire pour émettre un avenant sur un bon de commande (BC-05).');
+  }
+  const bc = state.bonsCommande.find((b) => b.id === params.bcId);
+  if (!bc) throw new Error('Bon de commande introuvable.');
+  if (bc.version !== params.version) throw new Error('Document modifié par un autre utilisateur (RG-GEN-09).');
+  if (!['APPROUVE', 'PARTIELLEMENT_RECU'].includes(bc.statut)) {
+    throw new Error(`Avenant impossible sur un BC au statut ${bc.statut} (doit être APPROUVE ou PARTIELLEMENT_RECU).`);
+  }
+
+  const precedentStatut = bc.statut as 'APPROUVE' | 'PARTIELLEMENT_RECU';
+  const oldTotalHt = bc.totalHt;
+  const ancienDelaiLivraisonJours = bc.delaiLivraisonJours;
+  const ancienLieuLivraison = bc.lieuLivraison;
+  const lignesPrecedentes = bc.lignes.map((l) => ({
+    bcLigneId: l.id,
+    quantiteCommandee: l.quantiteCommandee,
+    prixUnitaireHt: l.prixUnitaireHt,
+  }));
+
+  for (const edit of params.lignes) {
+    const l = bc.lignes.find((bl) => bl.id === edit.bcLigneId);
+    if (!l) throw new Error(`Ligne de BC introuvable (${edit.bcLigneId}).`);
+    if (edit.quantiteCommandee <= 0 || edit.prixUnitaireHt <= 0) {
+      throw new Error(`Quantité et prix unitaire HT doivent être positifs sur ${l.sku}.`);
+    }
+    const minAutorise = l.quantiteAccepteeCumulee + l.quantiteAnnulee;
+    if (edit.quantiteCommandee < minAutorise) {
+      throw new Error(
+        `Avenant refusé sur ${l.sku} : quantité (${edit.quantiteCommandee}) inférieure au cumul déjà réceptionné/annulé (${minAutorise}).`
+      );
+    }
+    const deltaQte = edit.quantiteCommandee - l.quantiteCommandee;
+    if (deltaQte > 0 && l.daId && l.daLigneId) {
+      const da = state.demandesAchat.find((d) => d.id === l.daId);
+      const dal = da?.lignes.find((dl) => dl.id === l.daLigneId);
+      if (da && dal) {
+        const restantDa = Math.max(0, dal.quantiteAAcheter - dal.quantiteAnnulee - dal.quantiteCommandee);
+        if (deltaQte > restantDa) {
+          throw new Error(
+            `Avenant refusé (BC-06) : augmentation de +${deltaQte} sur ${l.sku} dépasse le reliquat disponible de ${da.numero} (${restantDa}).`
+          );
+        }
+      }
+    }
+    l.quantiteCommandee = edit.quantiteCommandee;
+    l.prixUnitaireHt = arrondirAr(edit.prixUnitaireHt);
+  }
+
+  if (params.delaiLivraisonJours !== undefined) {
+    bc.delaiLivraisonJours = Math.max(1, params.delaiLivraisonJours);
+  }
+  if (params.lieuLivraison?.trim()) {
+    bc.lieuLivraison = params.lieuLivraison.trim();
+  }
+
+  bc.totalHt = bc.lignes.reduce((s, l) => s + arrondirAr(l.quantiteCommandee * l.prixUnitaireHt), 0);
+  bc.totalTva = bc.lignes.reduce(
+    (s, l) => s + calculerTvaLigne(arrondirAr(l.quantiteCommandee * l.prixUnitaireHt), l.tauxTva),
+    0
+  );
+  bc.totalTtc = bc.totalHt + bc.totalTva;
+
+  const now = new Date().toISOString();
+  const nextVersion = bc.version + 1;
+  bc.avenants.push({
+    version: nextVersion,
+    date: now,
+    auteurId: params.utilisateurId,
+    motif: params.motif.trim(),
+  });
+
+  const revalidationRequise = bc.totalHt > oldTotalHt;
+  if (revalidationRequise) {
+    const depts = Array.from(new Set(bc.lignes.map((l) => l.departementId).filter(Boolean))) as string[];
+    const monoDept = depts.length === 1 && depts[0] !== 'DEP-STOCK' ? depts[0] : undefined;
+    const s1 = state.parametres.seuilS1;
+    const etapes: ApprobationEtape[] = [
+      {
+        etape: 1,
+        type: 'STANDARD',
+        libelle:
+          bc.totalHt > s1 && monoDept
+            ? `Revalidation avenant BC > ${formatAr(s1)} (Chef de Service, Achat ou Admin)`
+            : `Revalidation avenant BC (Achat ou Admin)`,
+        rolesAutorises: bc.totalHt > s1 && monoDept ? ['CHEF_SERVICE', 'ACHAT', 'ADMIN'] : ['ACHAT', 'ADMIN'],
+        departementId: monoDept,
+        decision: 'EN_ATTENTE',
+      },
+    ];
+    if (monoDept) {
+      const budget = state.budgets.find((b) => b.departementId === monoDept && b.exercice === state.exercice);
+      if (budget) {
+        const deltaHt = bc.totalHt - oldTotalHt;
+        const restant = calculerBudgetRestant(budget);
+        if (deltaHt > restant) {
+          etapes.push({
+            etape: 2,
+            type: 'DEPASSEMENT_BUDGET',
+            libelle: `Dépassement budgétaire avenant BC (${formatAr(deltaHt - restant)})`,
+            rolesAutorises: ['ADMIN', 'FINANCE'],
+            decision: 'EN_ATTENTE',
+          });
+        }
+      }
+    }
+    bc.etapes = etapes;
+    bc.statut = 'SOUMIS';
+    bc.avenantEnAttente = {
+      precedentStatut,
+      ancienDelaiLivraisonJours,
+      ancienLieuLivraison,
+      lignesPrecedentes,
+    };
+  } else {
+    for (const l of bc.lignes) {
+      const prev = lignesPrecedentes.find((p) => p.bcLigneId === l.id);
+      const oldQte = prev?.quantiteCommandee ?? l.quantiteCommandee;
+      const oldHt = arrondirAr(oldQte * (prev?.prixUnitaireHt ?? l.prixUnitaireHt));
+      const newHt = arrondirAr(l.quantiteCommandee * l.prixUnitaireHt);
+      const deltaQte = l.quantiteCommandee - oldQte;
+      const deltaHt = newHt - oldHt;
+      if (l.daId && l.daLigneId && deltaQte !== 0) {
+        const da = state.demandesAchat.find((d) => d.id === l.daId);
+        const dal = da?.lignes.find((dl) => dl.id === l.daLigneId);
+        if (dal) dal.quantiteCommandee = Math.max(0, dal.quantiteCommandee + deltaQte);
+      }
+      if (l.departementId && l.departementId !== 'DEP-STOCK' && deltaHt !== 0) {
+        const budget = state.budgets.find((b) => b.departementId === l.departementId && b.exercice === state.exercice);
+        if (budget) {
+          budget.engage = Math.max(0, budget.engage + deltaHt);
+        }
+      }
+    }
+    const toutSolde = bc.lignes.every(
+      (bl) => bl.quantiteAccepteeCumulee + bl.quantiteAnnulee >= bl.quantiteCommandee
+    );
+    bc.statut = toutSolde ? 'SOLDE' : precedentStatut;
+    for (const fac of state.factures) {
+      if (fac.bcIds.includes(bc.id) && ['SAISIE', 'EN_CONTROLE', 'BLOQUEE', 'PARTIELLEMENT_VALIDEE'].includes(fac.statut)) {
+        recontrolerFactureEnPlace(state, fac);
+      }
+    }
+  }
+
+  bc.version = nextVersion;
+  bc.modifieLe = now;
+
+  appendAudit(state, {
+    utilisateurId: params.utilisateurId,
+    roleUtilise,
+    source: 'INTERFACE',
+    action: 'AVENANT_BC',
+    entite: 'BON_COMMANDE',
+    numero: bc.numero,
+    valeurAvant: { totalHt: oldTotalHt, statut: precedentStatut },
+    valeurApres: { totalHt: bc.totalHt, statut: bc.statut, version: bc.version, revalidationRequise },
+    motif: params.motif.trim(),
+    operationId: params.operationId ?? `op-${Date.now()}`,
+  });
+
+  const res = { bc, revalidationRequise };
+  recordOperation(state, params.operationId, 'AVENANT_BC', res, bc.id);
+  return { state, ...res };
+}
+
 export function annulerReliquatOuBc(
   stateInput: ProcurementState,
   params: { bcId: string; utilisateurId: string; motif: string; operationId?: string }
@@ -1501,7 +2017,17 @@ export function annulerReliquatOuBc(
   const bc = state.bonsCommande.find((b) => b.id === params.bcId);
   if (!bc) throw new Error('BC introuvable.');
 
-  if (bc.statut === 'APPROUVE') {
+  if (bc.statut === 'BROUILLON' || bc.statut === 'SOUMIS') {
+    if (bc.avenantEnAttente) {
+      throw new Error('Ce BC contient des lignes déjà approuvées en attente de revalidation : rejetez l’avenant ou annulez le reliquat.');
+    }
+    const pf = state.proformas.find((p) => p.id === bc.proformaId);
+    if (pf && pf.statut === 'RETENU') {
+      pf.statut = 'RECU';
+    }
+    bc.statut = 'ANNULE';
+    bc.motifAnnulation = params.motif.trim();
+  } else if (bc.statut === 'APPROUVE') {
     const recValidee = state.receptions.some((r) => r.bcId === bc.id && r.statut === 'VALIDEE');
     if (recValidee) throw new Error('Une réception validée existe : annulez le reliquat.');
     for (const l of bc.lignes) {
@@ -1572,6 +2098,7 @@ export function validerReception(
       derogationAccordeePar?: string;
       derogationMotif?: string;
     }[];
+    reprisALaLivraison?: boolean;
     operationId?: string;
   }
 ): { state: ProcurementState; reception: Reception; quarantainesCreees: Quarantaine[]; retoursCrees: RetourFournisseur[] } {
@@ -1591,6 +2118,20 @@ export function validerReception(
   if (!bc) throw new Error('Bon de commande introuvable.');
   if (!['APPROUVE', 'PARTIELLEMENT_RECU'].includes(bc.statut)) {
     throw new Error(`Réception impossible : le BC ${bc.numero} est au statut ${bc.statut} (RG-BC-08).`);
+  }
+
+  // B4 (REC-03 / REC-10) : Unicité du numéro BL fournisseur par fournisseur
+  const blNorm = input.numeroBlFournisseur.trim().toUpperCase();
+  const blDoublon = state.receptions.some((r) => {
+    if (r.statut === 'ANNULEE') return false;
+    if (r.numeroBlFournisseur.trim().toUpperCase() !== blNorm) return false;
+    const rBc = state.bonsCommande.find((b) => b.id === r.bcId);
+    return rBc?.fournisseurId === bc.fournisseurId;
+  });
+  if (blDoublon) {
+    throw new Error(
+      `Doublon de BL refusé (RG-REC-02 / REC-10) : le BL ${input.numeroBlFournisseur.trim()} existe déjà pour ce fournisseur.`
+    );
   }
 
   const recId = `BR-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
@@ -1659,7 +2200,18 @@ export function validerReception(
       if (bcLigne.daId && bcLigne.daLigneId) {
         const da = state.demandesAchat.find((d) => d.id === bcLigne.daId);
         const dal = da?.lignes.find((dl) => dl.id === bcLigne.daLigneId);
-        if (dal) dal.quantiteRecueAcceptee += qAcceptee;
+        if (da && dal) {
+          dal.quantiteRecueAcceptee += qAcceptee;
+          if (
+            da.lignes.every(
+              (dl) =>
+                dl.quantiteDistribuee >= dl.quantiteServieStock &&
+                dl.quantiteRecueAcceptee + dl.quantiteAnnulee >= dl.quantiteAAcheter
+            )
+          ) {
+            da.statut = 'CLOTUREE';
+          }
+        }
       }
     }
 
@@ -1734,6 +2286,7 @@ export function validerReception(
   const retoursCrees: RetourFournisseur[] = [];
   if (retoursLignes.length > 0) {
     const rfNum = nextNumero(state, 'RF');
+    const repr = Boolean(input.reprisALaLivraison);
     const rf: RetourFournisseur = {
       id: `RF-${Date.now().toString(36)}`,
       numero: rfNum,
@@ -1741,9 +2294,11 @@ export function validerReception(
       bcId: bc.id,
       origineType: 'RECEPTION',
       origineId: recId,
-      statut: 'A_EXPEDIER',
+      statut: repr ? 'SOLDE' : 'A_EXPEDIER',
       lignes: retoursLignes,
       creeLe: now,
+      expedieLe: repr ? now : undefined,
+      reprisALaLivraison: repr || undefined,
     };
     state.retoursFournisseur.unshift(rf);
     retoursCrees.push(rf);
@@ -1807,6 +2362,28 @@ export function contrepasserReception(
   const bc = state.bonsCommande.find((b) => b.id === rec.bcId);
   if (!bc) throw new Error('BC lié introuvable.');
 
+  // B13 (REC-14) : Vérifier qu'aucune quarantaine issue de la réception n'a déjà été soldée ni aucun retour lié à un avoir
+  const quarantainesRec = state.quarantaines.filter((q) => q.receptionId === rec.id);
+  const quaTraitee = quarantainesRec.find(
+    (q) =>
+      ['LIBEREE', 'RETOURNEE', 'REBUTEE'].includes(q.statut) ||
+      (q.quantiteInitiale !== undefined && q.quantiteInitiale !== q.quantite)
+  );
+  if (quaTraitee) {
+    throw new Error(
+      `Contre-passation impossible (REC-14) : la quarantaine ${quaTraitee.id} (${quaTraitee.sku}) liée à cette réception a déjà été traitée (${quaTraitee.statut}).`
+    );
+  }
+  const retoursRec = state.retoursFournisseur.filter(
+    (rf) => rf.origineType === 'RECEPTION' && rf.origineId === rec.id
+  );
+  const retourAvecAvoir = retoursRec.find((rf) => rf.avoirId || rf.statut === 'AVOIR_ATTENDU');
+  if (retourAvecAvoir) {
+    throw new Error(
+      `Contre-passation impossible (REC-14) : le retour fournisseur ${retourAvecAvoir.numero} est déjà lié à un avoir ou en attente d’avoir.`
+    );
+  }
+
   for (const l of rec.lignes) {
     if (l.quantiteAcceptee > 0) {
       const dispo = state.stock[l.sku]?.disponible ?? 0;
@@ -1831,7 +2408,53 @@ export function contrepasserReception(
         motif: params.motif.trim(),
       });
       const bcL = bc.lignes.find((bl) => bl.id === l.bcLigneId);
-      if (bcL) bcL.quantiteAccepteeCumulee = Math.max(0, bcL.quantiteAccepteeCumulee - l.quantiteAcceptee);
+      if (bcL) {
+        bcL.quantiteAccepteeCumulee = Math.max(0, bcL.quantiteAccepteeCumulee - l.quantiteAcceptee);
+        if (bcL.daId && bcL.daLigneId) {
+          const da = state.demandesAchat.find((d) => d.id === bcL.daId);
+          const dal = da?.lignes.find((dl) => dl.id === bcL.daLigneId);
+          if (da && dal) {
+            dal.quantiteRecueAcceptee = Math.max(0, dal.quantiteRecueAcceptee - l.quantiteAcceptee);
+            if (da.statut === 'CLOTUREE') {
+              da.statut = 'EN_TRAITEMENT';
+            }
+          }
+        }
+      }
+    }
+  }
+
+  for (const q of quarantainesRec) {
+    if (q.statut === 'EN_ATTENTE' || q.statut === 'REBUT_A_APPROUVER') {
+      const qStock = state.stock[q.sku]?.quarantaine ?? 0;
+      if (qStock < q.quantite) {
+        throw new Error(
+          `Contre-passation impossible (REC-14) : stock quarantaine insuffisant pour ${q.sku} (${qStock} < ${q.quantite}).`
+        );
+      }
+      enregistrerMouvement(state, {
+        idDeterministe: `${rec.id}_${q.id}_CONTRE_PASSATION_QUA`,
+        type: 'CONTRE_PASSATION',
+        sku: q.sku,
+        quantiteSignee: -q.quantite,
+        deltaDisponible: 0,
+        deltaReserve: 0,
+        deltaQuarantaine: -q.quantite,
+        documentSourceId: rec.id,
+        documentSourceNumero: rec.numero,
+        ligneSourceId: q.bcLigneId,
+        operationId: params.operationId ?? `op-cp-${rec.id}`,
+        utilisateurId: params.utilisateurId,
+        motif: `Contre-passation ${rec.numero} : ${params.motif.trim()}`,
+      });
+      q.statut = 'ANNULEE';
+      q.decisionMotif = params.motif.trim();
+    }
+  }
+
+  for (const rf of retoursRec) {
+    if (rf.statut !== 'ANNULE') {
+      rf.statut = 'ANNULE';
     }
   }
 
@@ -1840,6 +2463,12 @@ export function contrepasserReception(
   const anyAcc = bc.lignes.some((bl) => bl.quantiteAccepteeCumulee > 0);
   bc.statut = anyAcc ? 'PARTIELLEMENT_RECU' : 'APPROUVE';
   bc.version += 1;
+
+  for (const fac of state.factures) {
+    if (fac.bcIds.includes(bc.id) && ['SAISIE', 'EN_CONTROLE', 'BLOQUEE', 'PARTIELLEMENT_VALIDEE', 'VALIDEE'].includes(fac.statut) && fac.montantPayeTtc === 0) {
+      recontrolerFactureEnPlace(state, fac);
+    }
+  }
 
   appendAudit(state, {
     utilisateurId: params.utilisateurId,
@@ -1859,123 +2488,265 @@ export function deciderQuarantaine(
   stateInput: ProcurementState,
   params: {
     quarantaineId: string;
-    decision: 'LIBERER' | 'RETOURNER' | 'REBUT';
+    decision?: 'LIBERER' | 'RETOURNER' | 'REBUT';
+    repartition?: { liberer?: number; retourner?: number; rebut?: number };
     motif: string;
     utilisateurId: string;
     derogationMotif?: string;
     operationId?: string;
   }
-): { state: ProcurementState; quarantaine: Quarantaine; retourCree?: RetourFournisseur } {
+): {
+  state: ProcurementState;
+  quarantaine: Quarantaine;
+  quarantainesCreees?: Quarantaine[];
+  retourCree?: RetourFournisseur;
+} {
   const state = cloneState(stateInput);
+  const user = getUserOrThrow(state, params.utilisateurId);
+  const { roles } = getRolesEffectifs(state, user);
   const roleUtilise = hasAnyRole(state, params.utilisateurId, ['CONTROLEUR_QUALITE', 'ADMIN']);
   if (!params.motif.trim()) throw new Error('Le motif de décision est obligatoire (RG-QUA-02).');
   const q = state.quarantaines.find((item) => item.id === params.quarantaineId);
   if (!q || q.statut !== 'EN_ATTENTE') throw new Error('Quarantaine introuvable ou déjà traitée.');
-  if (q.creePar === params.utilisateurId) {
+
+  // A1 (REC-12) : Exempter ADMIN de la séparation des tâches avec motif obligatoire et audit
+  const bypassAdmin = q.creePar === params.utilisateurId;
+  if (bypassAdmin && !roles.includes('ADMIN')) {
     throw new Error('Séparation des tâches (5.1) : le créateur de la quarantaine ne peut pas en décider.');
   }
 
-  const bc = state.bonsCommande.find((b) => b.id === q.bcId);
-  const bcLigne = bc?.lignes.find((bl) => bl.id === q.bcLigneId);
-  const opId = params.operationId ?? `op-qua-${q.id}`;
-  const now = new Date().toISOString();
-  let retourCree: RetourFournisseur | undefined;
-
-  if (params.decision === 'LIBERER') {
-    if (bcLigne) {
-      const reliquat = bcLigne.quantiteCommandee - bcLigne.quantiteAccepteeCumulee - bcLigne.quantiteAnnulee;
-      if (q.quantite > reliquat && !params.derogationMotif?.trim()) {
-        throw new Error('La libération dépasse le reliquat du BC : dérogation écrite requise (RG-QUA-02).');
-      }
-      bcLigne.quantiteAccepteeCumulee += q.quantite;
-      if (bc) {
-        bc.statut = bc.lignes.every((bl) => bl.quantiteAccepteeCumulee + bl.quantiteAnnulee >= bl.quantiteCommandee)
-          ? 'SOLDE'
-          : 'PARTIELLEMENT_RECU';
-      }
+  let qLib = 0;
+  let qRet = 0;
+  let qReb = 0;
+  if (params.repartition) {
+    qLib = params.repartition.liberer ?? 0;
+    qRet = params.repartition.retourner ?? 0;
+    qReb = params.repartition.rebut ?? 0;
+    if (
+      qLib < 0 ||
+      qRet < 0 ||
+      qReb < 0 ||
+      !Number.isInteger(qLib) ||
+      !Number.isInteger(qRet) ||
+      !Number.isInteger(qReb)
+    ) {
+      throw new Error('Les quantités de répartition en quarantaine doivent être des entiers positifs ou nuls.');
     }
-    enregistrerMouvement(state, {
-      idDeterministe: `${q.id}_LIBERATION_QUARANTAINE`,
-      type: 'LIBERATION_QUARANTAINE',
-      sku: q.sku,
-      quantiteSignee: q.quantite,
-      deltaDisponible: q.quantite,
-      deltaReserve: 0,
-      deltaQuarantaine: -q.quantite,
-      documentSourceId: q.id,
-      documentSourceNumero: q.receptionNumero,
-      ligneSourceId: q.bcLigneId,
-      operationId: opId,
-      utilisateurId: params.utilisateurId,
-      motif: params.motif.trim(),
-    });
-    q.statut = 'LIBEREE';
-  } else if (params.decision === 'RETOURNER') {
-    enregistrerMouvement(state, {
-      idDeterministe: `${q.id}_SORTIE_RETOUR`,
-      type: 'SORTIE_RETOUR',
-      sku: q.sku,
-      quantiteSignee: -q.quantite,
-      deltaDisponible: 0,
-      deltaReserve: 0,
-      deltaQuarantaine: -q.quantite,
-      documentSourceId: q.id,
-      documentSourceNumero: q.receptionNumero,
-      ligneSourceId: q.bcLigneId,
-      operationId: opId,
-      utilisateurId: params.utilisateurId,
-      motif: params.motif.trim(),
-    });
-    q.statut = 'RETOURNEE';
-    const rfNum = nextNumero(state, 'RF');
-    retourCree = {
-      id: `RF-${Date.now().toString(36)}`,
-      numero: rfNum,
-      fournisseurId: bc?.fournisseurId ?? '',
-      bcId: q.bcId,
-      origineType: 'QUARANTAINE',
-      origineId: q.id,
-      statut: 'A_EXPEDIER',
-      lignes: [
-        {
-          sku: q.sku,
-          quantite: q.quantite,
-          prixUnitaireHt: bcLigne?.prixUnitaireHt ?? state.stock[q.sku]?.cump ?? 0,
-          motif: params.motif.trim(),
-        },
-      ],
-      creeLe: now,
-    };
-    state.retoursFournisseur.unshift(retourCree);
+    if (qLib + qRet + qReb <= 0) {
+      throw new Error('Indiquez au moins une quantité supérieure à 0 pour la décision de quarantaine.');
+    }
+    if (qLib + qRet + qReb > q.quantite) {
+      throw new Error(
+        `La somme des quantités décidées (${qLib + qRet + qReb}) dépasse la quantité en quarantaine (${q.quantite}).`
+      );
+    }
+  } else if (params.decision) {
+    if (params.decision === 'LIBERER') qLib = q.quantite;
+    else if (params.decision === 'RETOURNER') qRet = q.quantite;
+    else qReb = q.quantite;
   } else {
-    // REBUT : passe d'abord à REBUT_A_APPROUVER (RG-QUA-02 & T-25)
-    q.statut = 'REBUT_A_APPROUVER';
-    pushNotification(state, {
-      roleCible: 'ADMIN',
-      type: 'REBUT_A_APPROUVER',
-      message: `Mise au rebut demandée pour ${q.quantite} × ${q.sku} (${formatAr(q.valeurCump)}).`,
-      lienModule: 'quarantaine',
-      documentNumero: q.receptionNumero,
-    });
+    throw new Error('Décision ou répartition de quarantaine requise.');
   }
 
-  q.decidePar = params.utilisateurId;
-  q.decideLe = now;
-  q.decisionMotif = params.motif.trim();
+  const totalDecide = qLib + qRet + qReb;
+  const resteEnAttente = q.quantite - totalDecide;
+  const bucketsCount = (qLib > 0 ? 1 : 0) + (qRet > 0 ? 1 : 0) + (qReb > 0 ? 1 : 0);
+  const estDecisionSimpleTotale = resteEnAttente === 0 && bucketsCount === 1;
+
+  const bc = state.bonsCommande.find((b) => b.id === q.bcId);
+  const bcLigne = bc?.lignes.find((bl) => bl.id === q.bcLigneId);
+  const opId = params.operationId ?? `op-qua-${q.id}-${Date.now().toString(36)}`;
+  const now = new Date().toISOString();
+  const unitCump = q.quantite > 0 ? q.valeurCump / q.quantite : state.stock[q.sku]?.cump ?? 0;
+  const quarantainesCreees: Quarantaine[] = [];
+  let retourCree: RetourFournisseur | undefined;
+
+  if (qLib > 0 && bcLigne) {
+    const reliquat = bcLigne.quantiteCommandee - bcLigne.quantiteAccepteeCumulee - bcLigne.quantiteAnnulee;
+    if (qLib > reliquat && !params.derogationMotif?.trim()) {
+      throw new Error('La libération dépasse le reliquat du BC : dérogation écrite requise (RG-QUA-02).');
+    }
+  }
+
+  const executerBucket = (
+    targetStatut: 'LIBEREE' | 'RETOURNEE' | 'REBUT_A_APPROUVER',
+    qte: number,
+    useExistingLot: boolean
+  ): Quarantaine => {
+    let lot: Quarantaine;
+    if (useExistingLot) {
+      q.quantiteInitiale = q.quantiteInitiale ?? q.quantite;
+      q.quantite = qte;
+      q.valeurCump = arrondirAr(qte * unitCump);
+      q.statut = targetStatut;
+      q.decidePar = params.utilisateurId;
+      q.decideLe = now;
+      q.decisionMotif = params.motif.trim();
+      lot = q;
+    } else {
+      lot = {
+        id: `QUA-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        sku: q.sku,
+        quantite: qte,
+        valeurCump: arrondirAr(qte * unitCump),
+        motif: q.motif,
+        receptionId: q.receptionId,
+        receptionNumero: q.receptionNumero,
+        bcId: q.bcId,
+        bcLigneId: q.bcLigneId,
+        statut: targetStatut,
+        creeLe: q.creeLe,
+        creePar: q.creePar,
+        decidePar: params.utilisateurId,
+        decideLe: now,
+        decisionMotif: params.motif.trim(),
+        lotParentId: q.id,
+      };
+      state.quarantaines.unshift(lot);
+      quarantainesCreees.push(lot);
+    }
+
+    if (targetStatut === 'LIBEREE') {
+      if (bcLigne) {
+        bcLigne.quantiteAccepteeCumulee += qte;
+        if (bc) {
+          bc.statut = bc.lignes.every((bl) => bl.quantiteAccepteeCumulee + bl.quantiteAnnulee >= bl.quantiteCommandee)
+            ? 'SOLDE'
+            : 'PARTIELLEMENT_RECU';
+        }
+        // B11 (REC-04) : Mettre à jour quantiteRecueAcceptee sur la DA liée + clôturer si complète
+        if (bcLigne.daId && bcLigne.daLigneId) {
+          const da = state.demandesAchat.find((d) => d.id === bcLigne.daId);
+          const dal = da?.lignes.find((dl) => dl.id === bcLigne.daLigneId);
+          if (da && dal) {
+            dal.quantiteRecueAcceptee += qte;
+            if (
+              da.lignes.every(
+                (dl) =>
+                  dl.quantiteDistribuee >= dl.quantiteServieStock &&
+                  dl.quantiteRecueAcceptee + dl.quantiteAnnulee >= dl.quantiteAAcheter
+              )
+            ) {
+              da.statut = 'CLOTUREE';
+            }
+          }
+        }
+      }
+      enregistrerMouvement(state, {
+        idDeterministe: `${lot.id}_LIBERATION_QUARANTAINE`,
+        type: 'LIBERATION_QUARANTAINE',
+        sku: q.sku,
+        quantiteSignee: qte,
+        deltaDisponible: qte,
+        deltaReserve: 0,
+        deltaQuarantaine: -qte,
+        documentSourceId: lot.id,
+        documentSourceNumero: q.receptionNumero,
+        ligneSourceId: q.bcLigneId,
+        operationId: opId,
+        utilisateurId: params.utilisateurId,
+        motif: params.motif.trim(),
+      });
+      // B11 (REC-04) : Re-contrôler automatiquement les factures liées au BC
+      if (bc) {
+        for (const fac of state.factures) {
+          if (
+            fac.bcIds.includes(bc.id) &&
+            ['SAISIE', 'EN_CONTROLE', 'BLOQUEE', 'PARTIELLEMENT_VALIDEE'].includes(fac.statut)
+          ) {
+            recontrolerFactureEnPlace(state, fac);
+          }
+        }
+      }
+    } else if (targetStatut === 'RETOURNEE') {
+      enregistrerMouvement(state, {
+        idDeterministe: `${lot.id}_SORTIE_RETOUR`,
+        type: 'SORTIE_RETOUR',
+        sku: q.sku,
+        quantiteSignee: -qte,
+        deltaDisponible: 0,
+        deltaReserve: 0,
+        deltaQuarantaine: -qte,
+        documentSourceId: lot.id,
+        documentSourceNumero: q.receptionNumero,
+        ligneSourceId: q.bcLigneId,
+        operationId: opId,
+        utilisateurId: params.utilisateurId,
+        motif: params.motif.trim(),
+      });
+      const rfNum = nextNumero(state, 'RF');
+      retourCree = {
+        id: `RF-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+        numero: rfNum,
+        fournisseurId: bc?.fournisseurId ?? '',
+        bcId: q.bcId,
+        origineType: 'QUARANTAINE',
+        origineId: lot.id,
+        statut: 'A_EXPEDIER',
+        lignes: [
+          {
+            sku: q.sku,
+            quantite: qte,
+            prixUnitaireHt: bcLigne?.prixUnitaireHt ?? state.stock[q.sku]?.cump ?? 0,
+            motif: params.motif.trim(),
+          },
+        ],
+        creeLe: now,
+      };
+      state.retoursFournisseur.unshift(retourCree);
+    } else {
+      pushNotification(state, {
+        roleCible: 'ADMIN',
+        type: 'REBUT_A_APPROUVER',
+        message: `Mise au rebut demandée pour ${qte} × ${q.sku} (${formatAr(lot.valeurCump)}).`,
+        lienModule: 'quarantaine',
+        documentNumero: q.receptionNumero,
+      });
+    }
+    return lot;
+  };
+
+  let primaryConsumed = false;
+  const assignExisting = (): boolean => {
+    if (resteEnAttente === 0 && !primaryConsumed) {
+      primaryConsumed = true;
+      return true;
+    }
+    return false;
+  };
+
+  if (qLib > 0) executerBucket('LIBEREE', qLib, assignExisting());
+  if (qRet > 0) executerBucket('RETOURNEE', qRet, assignExisting());
+  if (qReb > 0) executerBucket('REBUT_A_APPROUVER', qReb, assignExisting());
+
+  if (resteEnAttente > 0) {
+    q.quantiteInitiale = q.quantiteInitiale ?? q.quantite;
+    q.quantite = resteEnAttente;
+    q.valeurCump = arrondirAr(resteEnAttente * unitCump);
+  }
 
   appendAudit(state, {
     utilisateurId: params.utilisateurId,
     roleUtilise,
     source: 'INTERFACE',
-    action: `QUARANTAINE_${params.decision}`,
+    action: estDecisionSimpleTotale
+      ? `QUARANTAINE_${params.decision ?? (qLib > 0 ? 'LIBERER' : qRet > 0 ? 'RETOURNER' : 'REBUT')}`
+      : 'QUARANTAINE_DECISION_PARTIELLE',
     entite: 'QUARANTAINE',
     numero: q.receptionNumero,
-    valeurApres: { statut: q.statut, quantite: q.quantite },
+    valeurApres: {
+      statut: q.statut,
+      liberer: qLib,
+      retourner: qRet,
+      rebut: qReb,
+      resteEnAttente,
+      autoDecisionAdmin: bypassAdmin || undefined,
+    },
     motif: params.motif.trim(),
     operationId: opId,
   });
 
-  return { state, quarantaine: q, retourCree };
+  return { state, quarantaine: q, quarantainesCreees, retourCree };
 }
 
 export function approuverRebutQuarantaine(
@@ -1983,13 +2754,23 @@ export function approuverRebutQuarantaine(
   params: { quarantaineId: string; utilisateurId: string; motif: string; operationId?: string }
 ): { state: ProcurementState; quarantaine: Quarantaine } {
   const state = cloneState(stateInput);
+  const user = getUserOrThrow(state, params.utilisateurId);
+  const { roles } = getRolesEffectifs(state, user);
   const roleUtilise = hasAnyRole(state, params.utilisateurId, ['ADMIN']);
   const q = state.quarantaines.find((item) => item.id === params.quarantaineId);
   if (!q || q.statut !== 'REBUT_A_APPROUVER') {
     throw new Error('Quarantaine introuvable ou non en attente d’approbation de rebut.');
   }
-  if (q.decidePar === params.utilisateurId) {
-    throw new Error('Séparation des tâches (5.2) : le demandeur du rebut ne peut pas l’approuver.');
+
+  // A2 : Exempter ADMIN avec motif obligatoire et audit
+  const bypassAdmin = q.decidePar === params.utilisateurId;
+  if (bypassAdmin) {
+    if (!roles.includes('ADMIN')) {
+      throw new Error('Séparation des tâches (5.2) : le demandeur du rebut ne peut pas l’approuver.');
+    }
+    if (!params.motif?.trim()) {
+      throw new Error('Motif obligatoire (ADMIN) pour approuver un rebut que vous avez demandé.');
+    }
   }
 
   enregistrerMouvement(state, {
@@ -2018,8 +2799,8 @@ export function approuverRebutQuarantaine(
     action: 'APPROBATION_REBUT',
     entite: 'QUARANTAINE',
     numero: q.receptionNumero,
-    valeurApres: { statut: 'REBUTEE', valeurPerte: q.valeurCump },
-    motif: params.motif,
+    valeurApres: { statut: 'REBUTEE', valeurPerte: q.valeurCump, autoApprobationAdmin: bypassAdmin || undefined },
+    motif: params.motif.trim(),
     operationId: params.operationId ?? `op-${Date.now()}`,
   });
 
@@ -2069,8 +2850,41 @@ export function creerDistributionDirecte(
   }
 ): { state: ProcurementState; distribution: Distribution } {
   const state = cloneState(stateInput);
-  getUserOrThrow(state, params.demandeurId);
+  const demandeur = getUserOrThrow(state, params.demandeurId);
+  const canRequestAll = utilisateurPeutToutDemander(state, demandeur);
+  if (!canRequestAll && demandeur.departementId && params.departementId !== demandeur.departementId) {
+    throw new Error(
+      `Action refusée : vous ne pouvez demander une distribution que pour votre département (${demandeur.departementId}).`
+    );
+  }
   if (!params.lignes.length) throw new Error('Au moins une ligne est requise.');
+
+  // B7 (STK-03 / STK-10) : Contrôler quantité positive et stock disponible dès la création
+  const cumulParSku = new Map<string, number>();
+  for (const l of params.lignes) {
+    if (!l.quantite || l.quantite <= 0) {
+      throw new Error(`Quantité invalide pour ${l.sku} : doit être strictement positive.`);
+    }
+    const art = state.articles.find((a) => a.sku === l.sku && a.actif);
+    if (!art) throw new Error(`Article inconnu ou inactif (${l.sku}).`);
+    if (!canRequestAll) {
+      const autorises = art.departementsAutorises ?? [];
+      if (!autorises.includes(params.departementId)) {
+        throw new Error(
+          `Article non autorisé pour le département ${params.departementId} (${art.sku} — ${art.libelle}). Seul le département Achats peut demander tous les produits.`
+        );
+      }
+    }
+    cumulParSku.set(l.sku, (cumulParSku.get(l.sku) ?? 0) + l.quantite);
+  }
+  for (const [sku, qteTotale] of cumulParSku.entries()) {
+    const dispo = state.stock[sku]?.disponible ?? 0;
+    if (qteTotale > dispo) {
+      throw new Error(
+        `Stock insuffisant (STK-03 / STK-10) pour ${sku} : quantité demandée (${qteTotale}) supérieure au disponible (${dispo}).`
+      );
+    }
+  }
 
   const numero = nextNumero(state, 'BD');
   const bdId = `BD-${Date.now().toString(36)}`;
@@ -2401,6 +3215,12 @@ export function saisirFacture(
     const bc = state.bonsCommande.find((b) => b.id === il.bcId);
     const bcL = bc?.lignes.find((bl) => bl.id === il.bcLigneId);
     if (!bc || !bcL) throw new Error(`Ligne de BC invalide (${il.bcLigneId}).`);
+    // B9 (MAT-08) : Vérifier que le BC appartient au fournisseur facturé
+    if (bc.fournisseurId !== frn.id) {
+      throw new Error(
+        `Fournisseur incohérent (MAT-08) : le BC ${bc.numero} appartient à un autre fournisseur que ${frn.raisonSociale}.`
+      );
+    }
     const ht = arrondirAr(il.quantiteFacturee * il.prixUnitaireHt);
     const tva = calculerTvaLigne(ht, tauxTva);
     return {
@@ -2540,9 +3360,12 @@ export function resoudreEcartFacture(
       operationId: params.operationId ?? `op-${Date.now()}`,
     });
   } else {
-    // Option (c) : exception par FINANCE ou ADMIN, jamais par le demandeur/saisisseur
+    // Option (c) : exception par FINANCE ou ADMIN, jamais par le demandeur/saisisseur (sauf ADMIN avec motif)
     const approbateur = params.approbateurExceptionId ?? params.utilisateurId;
-    if (approbateur === fac.creePar) {
+    const approbateurUser = getUserOrThrow(state, approbateur);
+    const { roles: approbateurRoles } = getRolesEffectifs(state, approbateurUser);
+    const autoApprobationAdmin = approbateur === fac.creePar;
+    if (autoApprobationAdmin && !approbateurRoles.includes('ADMIN')) {
       throw new Error('Séparation des tâches (5.2) : celui qui saisit/demande l’exception ne peut pas l’approuver.');
     }
     const roleUtilise = hasAnyRole(state, approbateur, ['FINANCE', 'ADMIN']);
@@ -2564,7 +3387,11 @@ export function resoudreEcartFacture(
       entite: 'FACTURE',
       numero: fac.numero,
       motif: params.motif.trim(),
-      valeurApres: { statut: fac.statut, montantValideTtc: fac.montantValideTtc },
+      valeurApres: {
+        statut: fac.statut,
+        montantValideTtc: fac.montantValideTtc,
+        autoApprobationAdmin: autoApprobationAdmin || undefined,
+      },
       operationId: params.operationId ?? `op-${Date.now()}`,
     });
   }
@@ -2588,10 +3415,23 @@ export function enregistrerAvoir(
   const roleUtilise = hasAnyRole(state, params.utilisateurId, ['COMPTABLE', 'ADMIN']);
   const fac = state.factures.find((f) => f.id === params.factureId);
   if (!fac) throw new Error('Facture introuvable.');
+  if (fac.statut === 'ANNULEE') throw new Error('Impossible d’enregistrer un avoir sur une facture annulée.');
+  // B10 (PAY-11) : Contrôle numéro, montant positif et plafond par rapport au total facture
+  if (!params.numeroFournisseur.trim()) {
+    throw new Error('Le numéro d’avoir fournisseur est obligatoire (PAY-11).');
+  }
+  if (!Number.isFinite(params.montantHt) || params.montantHt <= 0) {
+    throw new Error('Le montant HT de l’avoir doit être strictement positif (PAY-11).');
+  }
   const frn = state.fournisseurs.find((f) => f.id === fac.fournisseurId);
   const taux = params.tauxTva ?? (frn?.exonereTva ? 0 : frn?.tauxTva ?? 0.2);
   const montantTva = calculerTvaLigne(params.montantHt, taux);
   const montantTtc = arrondirAr(params.montantHt) + montantTva;
+  if (fac.montantAvoirsTtc + montantTtc > fac.totalTtc) {
+    throw new Error(
+      `Montant d’avoir refusé (PAY-11) : le cumul des avoirs (${formatAr(fac.montantAvoirsTtc + montantTtc)}) dépasse le total TTC de la facture (${formatAr(fac.totalTtc)}).`
+    );
+  }
 
   const avoir: Avoir = {
     id: `AV-${Date.now().toString(36)}`,
@@ -2720,11 +3560,20 @@ export function validerPaiement(
   if (cached) return { state: stateInput, paiement: cached };
 
   const state = cloneState(stateInput);
+  const user = getUserOrThrow(state, params.validateurId);
+  const { roles } = getRolesEffectifs(state, user);
   const roleUtilise = hasAnyRole(state, params.validateurId, ['FINANCE', 'ADMIN']);
   const pai = state.paiements.find((p) => p.id === params.paiementId);
   if (!pai || pai.statut !== 'PREPARE') throw new Error('Paiement introuvable ou non en attente de validation.');
-  if (pai.preparateurId === params.validateurId) {
-    throw new Error('Séparation des tâches (RG-PAI-04) : le préparateur ne peut pas valider son propre paiement.');
+  // A3 (PAY-10) : Exempter ADMIN avec motif obligatoire et audit
+  const autoValidationAdmin = pai.preparateurId === params.validateurId;
+  if (autoValidationAdmin) {
+    if (!roles.includes('ADMIN')) {
+      throw new Error('Séparation des tâches (RG-PAI-04) : le préparateur ne peut pas valider son propre paiement.');
+    }
+    if (!params.motif?.trim()) {
+      throw new Error('Motif obligatoire (ADMIN) pour valider ou rejeter votre propre paiement.');
+    }
   }
 
   if (params.decision === 'REJETE') {
@@ -2741,6 +3590,7 @@ export function validerPaiement(
       entite: 'PAIEMENT',
       numero: pai.numero,
       motif: params.motif.trim(),
+      valeurApres: { autoValidationAdmin: autoValidationAdmin || undefined },
       operationId: params.operationId ?? `op-${Date.now()}`,
     });
     recordOperation(state, params.operationId, 'VALIDER_PAIEMENT', pai, pai.id);
@@ -2770,7 +3620,12 @@ export function validerPaiement(
     action: 'VALIDATION_PAIEMENT',
     entite: 'PAIEMENT',
     numero: pai.numero,
-    valeurApres: { montantTotal: pai.montantTotal, affectations: pai.affectations },
+    valeurApres: {
+      montantTotal: pai.montantTotal,
+      affectations: pai.affectations,
+      autoValidationAdmin: autoValidationAdmin || undefined,
+    },
+    motif: params.motif?.trim(),
     operationId: params.operationId ?? `op-${Date.now()}`,
   });
 
@@ -2855,6 +3710,10 @@ export function saisirComptageInventaire(
   }
 
   for (const s of params.saisies) {
+    // E1 (STK-12) : Refuser tout comptage négatif
+    if (!Number.isFinite(s.quantiteComptee) || s.quantiteComptee < 0) {
+      throw new Error(`Comptage négatif refusé (STK-12) pour ${s.sku} : ${s.quantiteComptee}.`);
+    }
     const l = inv.lignes.find((il) => il.sku === s.sku);
     if (!l) continue;
     const stk = state.stock[s.sku];
@@ -2878,15 +3737,24 @@ export function saisirComptageInventaire(
 
 export function approuverEtCloturerInventaire(
   stateInput: ProcurementState,
-  params: { inventaireId: string; approbateurId: string; operationId?: string }
+  params: { inventaireId: string; approbateurId: string; motif?: string; operationId?: string }
 ): { state: ProcurementState; inventaire: Inventaire } {
   const state = cloneState(stateInput);
   const inv = state.inventaires.find((i) => i.id === params.inventaireId);
   if (!inv || inv.statut !== 'RAPPROCHE') throw new Error('Inventaire non rapproché.');
 
-  // RG-INV-04 : le compteur ne peut jamais approuver son propre comptage
-  if (inv.compteurId === params.approbateurId) {
-    throw new Error('Séparation des tâches (RG-INV-04) : le compteur ne peut pas approuver son propre inventaire.');
+  const approbateur = getUserOrThrow(state, params.approbateurId);
+  const { roles } = getRolesEffectifs(state, approbateur);
+
+  // A4 (STK-11) & RG-INV-04 : le compteur ne peut pas approuver son propre comptage sauf ADMIN avec motif obligatoire
+  const autoApprobationAdmin = inv.compteurId === params.approbateurId;
+  if (autoApprobationAdmin) {
+    if (!roles.includes('ADMIN')) {
+      throw new Error('Séparation des tâches (RG-INV-04) : le compteur ne peut pas approuver son propre inventaire.');
+    }
+    if (!params.motif?.trim()) {
+      throw new Error('Motif obligatoire (ADMIN) pour approuver votre propre comptage d’inventaire.');
+    }
   }
 
   // Vérifier si au moins une ligne dépasse 2% ou le seuil montant
@@ -2963,11 +3831,69 @@ export function approuverEtCloturerInventaire(
     action: 'CLOTURE_INVENTAIRE',
     entite: 'INVENTAIRE',
     numero: inv.numero,
-    valeurApres: { statut: 'CLOTURE', depasseSeuil },
+    valeurApres: {
+      statut: 'CLOTURE',
+      depasseSeuil,
+      autoApprobationAdmin: autoApprobationAdmin || undefined,
+    },
+    motif: params.motif?.trim(),
     operationId: opId,
   });
 
   return { state, inventaire: inv };
+}
+
+export function creerDelegation(
+  stateInput: ProcurementState,
+  params: {
+    delegantId: string;
+    delegataireId: string;
+    role: RoleCode;
+    departementId?: string;
+    dateDebut: string;
+    dateFin: string;
+    auteurId: string;
+    operationId?: string;
+  }
+): { state: ProcurementState; delegation: Delegation } {
+  const state = cloneState(stateInput);
+  const roleUtilise = hasAnyRole(state, params.auteurId, ['ADMIN']);
+  getUserOrThrow(state, params.delegantId);
+  getUserOrThrow(state, params.delegataireId);
+  if (params.delegantId === params.delegataireId) {
+    throw new Error('Le délégant et le délégataire doivent être différents.');
+  }
+  if (!params.dateDebut || !params.dateFin) {
+    throw new Error('Les dates de début et de fin de délégation sont obligatoires.');
+  }
+  // E3 (REF-11) : Exiger fin >= début
+  if (params.dateFin < params.dateDebut) {
+    throw new Error(
+      `Dates de délégation invalides (REF-11) : la date de fin (${params.dateFin}) est antérieure à la date de début (${params.dateDebut}).`
+    );
+  }
+  const delegation: Delegation = {
+    id: `DEL-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    delegantId: params.delegantId,
+    delegataireId: params.delegataireId,
+    role: params.role,
+    departementId: params.role === 'CHEF_SERVICE' ? params.departementId : undefined,
+    dateDebut: params.dateDebut,
+    dateFin: params.dateFin,
+    revoquee: false,
+  };
+  state.delegations.unshift(delegation);
+  appendAudit(state, {
+    utilisateurId: params.auteurId,
+    roleUtilise,
+    source: 'INTERFACE',
+    action: 'CREATION_DELEGATION',
+    entite: 'DELEGATION',
+    numero: delegation.id,
+    valeurApres: delegation,
+    operationId: params.operationId ?? `op-${Date.now()}`,
+  });
+  return { state, delegation };
 }
 
 // ============================================================================
